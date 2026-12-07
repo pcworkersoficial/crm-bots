@@ -6,12 +6,17 @@ function cliente({ url = process.env.EVOLUTION_URL, apikey = process.env.EVOLUTI
 
   async function llamar(metodo, ruta, cuerpo) {
     if (!base || !apikey) throw new Error('Falta configurar EVOLUTION_URL y EVOLUTION_API_KEY');
-    const r = await fetchFn(base + ruta, {
-      method: metodo,
-      headers: { apikey, 'Content-Type': 'application/json' },
-      body: cuerpo ? JSON.stringify(cuerpo) : undefined,
-      signal: AbortSignal.timeout(20000),
-    });
+    let r;
+    try {
+      r = await fetchFn(base + ruta, {
+        method: metodo,
+        headers: { apikey, 'Content-Type': 'application/json' },
+        body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+        signal: AbortSignal.timeout(20000),
+      });
+    } catch (e) {
+      throw new Error(e.name === 'TimeoutError' ? 'Evolution no respondió a tiempo' : 'No me pude conectar con Evolution');
+    }
     const texto = await r.text();
     let datos;
     try { datos = texto ? JSON.parse(texto) : null; } catch { datos = texto; }
