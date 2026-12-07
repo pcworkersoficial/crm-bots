@@ -1,0 +1,61 @@
+// Base de datos SQLite: empresas, usuarios, sesiones y los bots (instancias) de cada empresa.
+const path = require('node:path');
+const fs = require('node:fs');
+const Database = require('better-sqlite3');
+
+function abrir(archivo = process.env.DB_FILE || path.join(__dirname, '..', 'data', 'crm.db')) {
+  if (archivo !== ':memory:') fs.mkdirSync(path.dirname(archivo), { recursive: true });
+  const db = new Database(archivo);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  migrar(db);
+  return db;
+}
+
+// Cada migración corre una sola vez, en orden. Nunca editar una que ya se publicó: agregar otra.
+const MIGRACIONES = [
+  `CREATE TABLE empresas (
+     id INTEGER PRIMARY KEY,
+     nombre TEXT NOT NULL,
+     activa INTEGER NOT NULL DEFAULT 1,
+     creada TEXT NOT NULL DEFAULT (datetime('now'))
+   );
+   CREATE TABLE usuarios (
+     id INTEGER PRIMARY KEY,
+     empresa_id INTEGER REFERENCES empresas(id) ON DELETE CASCADE,
+     nombre TEXT NOT NULL,
+     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+     clave TEXT NOT NULL,
+     rol TEXT NOT NULL CHECK (rol IN ('superadmin','admin','agente')),
+     activo INTEGER NOT NULL DEFAULT 1,
+     debe_cambiar_clave INTEGER NOT NULL DEFAULT 1,
+     creado TEXT NOT NULL DEFAULT (datetime('now'))
+   );
+   CREATE TABLE sesiones (
+     token TEXT PRIMARY KEY,
+     usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+     vence TEXT NOT NULL
+   );
+   CREATE TABLE bots (
+     id INTEGER PRIMARY KEY,
+     empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+     nombre TEXT NOT NULL,
+     instancia TEXT NOT NULL UNIQUE,
+     workflow_id TEXT,
+     creado TEXT NOT NULL DEFAULT (datetime('now'))
+   );`,
+];
+
+function migrar(db) {
+  db.exec('CREATE TABLE IF NOT EXISTS migraciones (n INTEGER PRIMARY KEY, aplicada TEXT NOT NULL)');
+  const hechas = new Set(db.prepare('SELECT n FROM migraciones').all().map((r) => r.n));
+  MIGRACIONES.forEach((sql, i) => {
+    if (hechas.has(i)) return;
+    db.transaction(() => {
+      db.exec(sql);
+      db.prepare("INSERT INTO migraciones (n, aplicada) VALUES (?, datetime('now'))").run(i);
+    })();
+  });
+}
+
+module.exports = { abrir };

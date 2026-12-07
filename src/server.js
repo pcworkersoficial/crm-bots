@@ -1,0 +1,239 @@
+// Servidor del CRM: API JSON en /api y el panel (archivos estáticos) en /.
+const path = require('node:path');
+const Fastify = require('fastify');
+const { abrir } = require('./db');
+const A = require('./auth');
+const evo = require('./evolution');
+
+function construir({ db = abrir(), evolution = evo.cliente(), logger = true } = {}) {
+  const app = Fastify({ logger, trustProxy: true, bodyLimit: 256 * 1024 });
+  const cookieSegura = process.env.COOKIE_SECURE !== 'false';
+
+  app.register(require('@fastify/cookie'));
+  app.register(require('@fastify/static'), { root: path.join(__dirname, '..', 'public') });
+
+  app.addHook('onSend', async (req, rep) => {
+    rep.header('X-Content-Type-Options', 'nosniff');
+    rep.header('X-Frame-Options', 'DENY');
+    rep.header('Referrer-Policy', 'same-origin');
+    rep.header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'");
+  });
+
+  // Cualquier pedido que cambia algo tiene que traer el encabezado X-CRM (otro sitio no puede mandarlo sin permiso).
+  app.addHook('preHandler', async (req, rep) => {
+    if (!req.url.startsWith('/api/')) return;
+    if (!['GET', 'HEAD'].includes(req.method) && req.headers['x-crm'] !== '1') {
+      return rep.code(403).send({ error: 'Pedido no permitido' });
+    }
+    req.usuario = A.usuarioDeSesion(db, req.cookies[A.COOKIE]);
+    const libres = ['/api/login'];
+    const sinCambiarClave = ['/api/yo', '/api/cambiar-clave', '/api/logout'];
+    if (libres.includes(req.routeOptions.url)) return;
+    if (!req.usuario) return rep.code(401).send({ error: 'Tenés que iniciar sesión' });
+    if (req.usuario.debe_cambiar_clave && !sinCambiarClave.includes(req.routeOptions.url)) {
+      return rep.code(403).send({ error: 'Primero cambiá tu contraseña', cambiarClave: true });
+    }
+  });
+
+  const soloSuper = async (req, rep) => {
+    if (req.usuario?.rol !== 'superadmin') return rep.code(403).send({ error: 'Solo para el administrador general' });
+  };
+  const soloAdmin = async (req, rep) => {
+    if (!['superadmin', 'admin'].includes(req.usuario?.rol)) return rep.code(403).send({ error: 'Solo para administradores' });
+  };
+  const falla = (rep, codigo, error) => rep.code(codigo).send({ error });
+
+  // ---------- Sesión ----------
+  app.post('/api/login', async (req, rep) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const clave = String(req.body?.clave || '');
+    const llave = `${req.ip}|${email}`;
+    if (A.bloqueado(llave)) return falla(rep, 429, 'Demasiados intentos. Esperá 15 minutos.');
+    const u = db.prepare('SELECT id, clave, activo FROM usuarios WHERE email = ?').get(email);
+    if (!u || !u.activo || !A.verificarClave(clave, u.clave)) {
+      A.registrarFallo(llave);
+      return falla(rep, 401, 'Email o contraseña incorrectos');
+    }
+    A.limpiarFallos(llave);
+    const s = A.crearSesion(db, u.id);
+    rep.setCookie(A.COOKIE, s.token, {
+      path: '/', httpOnly: true, sameSite: 'lax', secure: cookieSegura, maxAge: A.DIAS_SESION * 86400,
+    });
+    return { ok: true };
+  });
+
+  app.post('/api/logout', async (req, rep) => {
+    db.prepare('DELETE FROM sesiones WHERE token = ?').run(req.cookies[A.COOKIE] || '');
+    rep.clearCookie(A.COOKIE, { path: '/' });
+    return { ok: true };
+  });
+
+  app.get('/api/yo', async (req) => req.usuario);
+
+  app.post('/api/cambiar-clave', async (req, rep) => {
+    const { actual, nueva } = req.body || {};
+    const u = db.prepare('SELECT clave FROM usuarios WHERE id = ?').get(req.usuario.id);
+    if (!A.verificarClave(actual, u.clave)) return falla(rep, 400, 'La contraseña actual no es correcta');
+    if (!A.claveValida(nueva)) return falla(rep, 400, 'La contraseña nueva tiene que tener al menos 10 caracteres');
+    if (nueva === actual) return falla(rep, 400, 'La contraseña nueva tiene que ser distinta');
+    db.prepare('UPDATE usuarios SET clave = ?, debe_cambiar_clave = 0 WHERE id = ?').run(A.hashClave(nueva), req.usuario.id);
+    db.prepare('DELETE FROM sesiones WHERE usuario_id = ? AND token <> ?').run(req.usuario.id, req.cookies[A.COOKIE]);
+    return { ok: true };
+  });
+
+  // ---------- Empresas (solo superadmin) ----------
+  app.get('/api/empresas', { preHandler: soloSuper }, async () =>
+    db.prepare(`SELECT e.*, (SELECT COUNT(*) FROM usuarios u WHERE u.empresa_id = e.id) AS usuarios,
+                (SELECT COUNT(*) FROM bots b WHERE b.empresa_id = e.id) AS bots FROM empresas e ORDER BY e.nombre`).all());
+
+  app.post('/api/empresas', { preHandler: soloSuper }, async (req, rep) => {
+    const nombre = String(req.body?.nombre || '').trim();
+    if (nombre.length < 2 || nombre.length > 80) return falla(rep, 400, 'Poné un nombre de empresa válido');
+    const r = db.prepare('INSERT INTO empresas (nombre) VALUES (?)').run(nombre);
+    return { id: r.lastInsertRowid };
+  });
+
+  app.patch('/api/empresas/:id', { preHandler: soloSuper }, async (req, rep) => {
+    const e = db.prepare('SELECT * FROM empresas WHERE id = ?').get(req.params.id);
+    if (!e) return falla(rep, 404, 'No existe esa empresa');
+    const nombre = req.body?.nombre != null ? String(req.body.nombre).trim() : e.nombre;
+    const activa = req.body?.activa != null ? (req.body.activa ? 1 : 0) : e.activa;
+    if (nombre.length < 2 || nombre.length > 80) return falla(rep, 400, 'Poné un nombre de empresa válido');
+    db.prepare('UPDATE empresas SET nombre = ?, activa = ? WHERE id = ?').run(nombre, activa, e.id);
+    return { ok: true };
+  });
+
+  // ---------- Usuarios ----------
+  app.get('/api/usuarios', { preHandler: soloAdmin }, async (req) => {
+    const sql = `SELECT u.id, u.nombre, u.email, u.rol, u.activo, u.empresa_id, e.nombre AS empresa
+                 FROM usuarios u LEFT JOIN empresas e ON e.id = u.empresa_id`;
+    if (req.usuario.rol === 'superadmin') return db.prepare(sql + ' ORDER BY e.nombre, u.nombre').all();
+    return db.prepare(sql + ' WHERE u.empresa_id = ? ORDER BY u.nombre').all(req.usuario.empresa_id);
+  });
+
+  app.post('/api/usuarios', { preHandler: soloAdmin }, async (req, rep) => {
+    const b = req.body || {};
+    const nombre = String(b.nombre || '').trim();
+    const email = String(b.email || '').trim().toLowerCase();
+    const rol = b.rol === 'admin' ? 'admin' : 'agente';
+    const empresaId = req.usuario.rol === 'superadmin' ? Number(b.empresa_id) : req.usuario.empresa_id;
+    if (!nombre || nombre.length > 80) return falla(rep, 400, 'Poné el nombre');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return falla(rep, 400, 'El email no es válido');
+    if (!db.prepare('SELECT 1 FROM empresas WHERE id = ?').get(empresaId)) return falla(rep, 400, 'Elegí una empresa');
+    if (db.prepare('SELECT 1 FROM usuarios WHERE email = ?').get(email)) return falla(rep, 400, 'Ya hay un usuario con ese email');
+    const temporal = A.claveTemporal();
+    const r = db.prepare('INSERT INTO usuarios (empresa_id, nombre, email, clave, rol) VALUES (?, ?, ?, ?, ?)')
+      .run(empresaId, nombre, email, A.hashClave(temporal), rol);
+    // La contraseña temporal se muestra una sola vez; al entrar, el usuario la tiene que cambiar.
+    return { id: r.lastInsertRowid, claveTemporal: temporal };
+  });
+
+  function usuarioEditable(req, rep) {
+    const u = db.prepare('SELECT * FROM usuarios WHERE id = ?').get(req.params.id);
+    if (!u || u.rol === 'superadmin' || !A.puedeVerEmpresa(req.usuario, u.empresa_id)) {
+      falla(rep, 404, 'No existe ese usuario');
+      return null;
+    }
+    return u;
+  }
+
+  app.patch('/api/usuarios/:id', { preHandler: soloAdmin }, async (req, rep) => {
+    const u = usuarioEditable(req, rep); if (!u) return rep;
+    if (u.id === req.usuario.id) return falla(rep, 400, 'No podés cambiar tu propio usuario desde acá');
+    const rol = req.body?.rol ? (req.body.rol === 'admin' ? 'admin' : 'agente') : u.rol;
+    const activo = req.body?.activo != null ? (req.body.activo ? 1 : 0) : u.activo;
+    db.prepare('UPDATE usuarios SET rol = ?, activo = ? WHERE id = ?').run(rol, activo, u.id);
+    if (!activo) db.prepare('DELETE FROM sesiones WHERE usuario_id = ?').run(u.id);
+    return { ok: true };
+  });
+
+  app.post('/api/usuarios/:id/reiniciar-clave', { preHandler: soloAdmin }, async (req, rep) => {
+    const u = usuarioEditable(req, rep); if (!u) return rep;
+    const temporal = A.claveTemporal();
+    db.prepare('UPDATE usuarios SET clave = ?, debe_cambiar_clave = 1 WHERE id = ?').run(A.hashClave(temporal), u.id);
+    db.prepare('DELETE FROM sesiones WHERE usuario_id = ?').run(u.id);
+    return { claveTemporal: temporal };
+  });
+
+  // ---------- Bots (instancias de Evolution) ----------
+  app.get('/api/bots', async (req) => {
+    const sql = 'SELECT b.*, e.nombre AS empresa FROM bots b JOIN empresas e ON e.id = b.empresa_id';
+    if (req.usuario.rol === 'superadmin') return db.prepare(sql + ' ORDER BY e.nombre, b.nombre').all();
+    return db.prepare(sql + ' WHERE b.empresa_id = ? ORDER BY b.nombre').all(req.usuario.empresa_id);
+  });
+
+  app.post('/api/bots', { preHandler: soloSuper }, async (req, rep) => {
+    const b = req.body || {};
+    const nombre = String(b.nombre || '').trim();
+    const instancia = String(b.instancia || '').trim();
+    if (!nombre) return falla(rep, 400, 'Poné el nombre del bot');
+    if (!/^[a-zA-Z0-9_-]{2,40}$/.test(instancia)) return falla(rep, 400, 'La instancia va sin espacios (letras, números, - o _)');
+    if (!db.prepare('SELECT 1 FROM empresas WHERE id = ?').get(b.empresa_id)) return falla(rep, 400, 'Elegí una empresa');
+    if (db.prepare('SELECT 1 FROM bots WHERE instancia = ?').get(instancia)) return falla(rep, 400, 'Esa instancia ya está cargada');
+    const r = db.prepare('INSERT INTO bots (empresa_id, nombre, instancia) VALUES (?, ?, ?)').run(b.empresa_id, nombre, instancia);
+    return { id: r.lastInsertRowid };
+  });
+
+  app.delete('/api/bots/:id', { preHandler: soloSuper }, async (req) => {
+    // Solo lo saca del CRM: no toca Evolution ni n8n.
+    db.prepare('DELETE FROM bots WHERE id = ?').run(req.params.id);
+    return { ok: true };
+  });
+
+  function botVisible(req, rep) {
+    const b = db.prepare('SELECT * FROM bots WHERE id = ?').get(req.params.id);
+    if (!b || !A.puedeVerEmpresa(req.usuario, b.empresa_id)) {
+      falla(rep, 404, 'No existe ese bot');
+      return null;
+    }
+    return b;
+  }
+  const jidValido = (j) => /^[0-9]{6,20}@(s\.whatsapp\.net|lid)$/.test(j);
+
+  // ---------- Bandeja de charlas ----------
+  app.get('/api/bots/:id/estado', async (req, rep) => {
+    const b = botVisible(req, rep); if (!b) return rep;
+    try {
+      const r = await evolution.estado(b.instancia);
+      return { estado: r?.instance?.state || r?.state || 'desconocido' };
+    } catch (e) { return falla(rep, 502, e.message); }
+  });
+
+  app.get('/api/bots/:id/chats', async (req, rep) => {
+    const b = botVisible(req, rep); if (!b) return rep;
+    try { return evo.normalizarChats(await evolution.chats(b.instancia)).slice(0, 300); }
+    catch (e) { return falla(rep, 502, e.message); }
+  });
+
+  app.get('/api/bots/:id/chats/:jid/mensajes', async (req, rep) => {
+    const b = botVisible(req, rep); if (!b) return rep;
+    if (!jidValido(req.params.jid)) return falla(rep, 400, 'Chat inválido');
+    const pagina = Math.max(1, Math.min(500, Number(req.query.pagina) || 1));
+    try { return evo.normalizarMensajes(await evolution.mensajes(b.instancia, req.params.jid, pagina)); }
+    catch (e) { return falla(rep, 502, e.message); }
+  });
+
+  app.post('/api/bots/:id/chats/:jid/enviar', async (req, rep) => {
+    const b = botVisible(req, rep); if (!b) return rep;
+    if (!jidValido(req.params.jid)) return falla(rep, 400, 'Chat inválido');
+    const texto = String(req.body?.texto || '').trim();
+    if (!texto || texto.length > 4000) return falla(rep, 400, 'Escribí un mensaje (hasta 4000 caracteres)');
+    try {
+      await evolution.enviarTexto(b.instancia, req.params.jid.split('@')[0], texto);
+      return { ok: true };
+    } catch (e) { return falla(rep, 502, e.message); }
+  });
+
+  app.get('/salud', async () => ({ ok: true }));
+  return app;
+}
+
+if (require.main === module) {
+  const app = construir();
+  app.listen({ host: '0.0.0.0', port: Number(process.env.PORT) || 3000 }).catch((e) => {
+    app.log.error(e);
+    process.exit(1);
+  });
+}
+
+module.exports = { construir };

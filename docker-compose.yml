@@ -1,0 +1,23 @@
+services:
+  crm:
+    build: .
+    container_name: crm-bots
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DB_FILE: /app/data/crm.db
+    ports:
+      - "127.0.0.1:${CRM_PORT:-3110}:3000"
+    volumes:
+      - crm_datos:/app/data
+    networks:
+      - bots
+
+volumes:
+  crm_datos:
+
+# Red del stack de los bots (/opt/bots), para hablar con Evolution por adentro.
+networks:
+  bots:
+    external: true
+    name: ${BOTS_NETWORK:-bots_default}

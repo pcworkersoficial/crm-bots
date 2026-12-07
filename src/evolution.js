@@ -1,0 +1,92 @@
+// Cliente mínimo de Evolution API v2. Lee las charlas que Evolution ya guarda y manda mensajes.
+// Los bots NO pasan por el CRM: siguen yendo Evolution → n8n directo.
+
+function cliente({ url = process.env.EVOLUTION_URL, apikey = process.env.EVOLUTION_API_KEY, fetchFn = fetch } = {}) {
+  const base = String(url || '').replace(/\/+$/, '');
+
+  async function llamar(metodo, ruta, cuerpo) {
+    if (!base || !apikey) throw new Error('Falta configurar EVOLUTION_URL y EVOLUTION_API_KEY');
+    const r = await fetchFn(base + ruta, {
+      method: metodo,
+      headers: { apikey, 'Content-Type': 'application/json' },
+      body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+      signal: AbortSignal.timeout(20000),
+    });
+    const texto = await r.text();
+    let datos;
+    try { datos = texto ? JSON.parse(texto) : null; } catch { datos = texto; }
+    if (!r.ok) {
+      const msg = datos?.response?.message?.join?.(', ') || datos?.message || `HTTP ${r.status}`;
+      throw new Error(`Evolution: ${msg}`);
+    }
+    return datos;
+  }
+
+  const enc = encodeURIComponent;
+  return {
+    estado: (inst) => llamar('GET', `/instance/connectionState/${enc(inst)}`),
+    chats: (inst) => llamar('POST', `/chat/findChats/${enc(inst)}`, {}),
+    mensajes: (inst, remoteJid, pagina = 1) =>
+      llamar('POST', `/chat/findMessages/${enc(inst)}`, { where: { key: { remoteJid } }, page: pagina, offset: 50 }),
+    enviarTexto: (inst, numero, texto) =>
+      llamar('POST', `/message/sendText/${enc(inst)}`, { number: numero, text: texto }),
+  };
+}
+
+// --- Normalización: Evolution cambia la forma de las respuestas entre versiones ---
+
+function textoDeMensaje(m) {
+  const c = m?.message || {};
+  return (
+    c.conversation ||
+    c.extendedTextMessage?.text ||
+    c.imageMessage?.caption ||
+    c.videoMessage?.caption ||
+    c.documentMessage?.fileName ||
+    (c.audioMessage ? '🎤 Audio' : '') ||
+    (c.imageMessage ? '📷 Foto' : '') ||
+    (c.stickerMessage ? '🙂 Sticker' : '') ||
+    (c.locationMessage ? '📍 Ubicación' : '') ||
+    ''
+  );
+}
+
+function normalizarChats(lista) {
+  const arr = Array.isArray(lista) ? lista : lista?.chats || lista?.records || [];
+  return arr
+    .map((c) => {
+      const jid = c.remoteJid || c.id || c.key?.remoteJid;
+      if (!jid || jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid === 'status@broadcast') return null;
+      const ultimo = c.lastMessage || null;
+      const ts = Number(ultimo?.messageTimestamp) || Date.parse(c.updatedAt || '') / 1000 || 0;
+      return {
+        jid,
+        numero: jid.split('@')[0],
+        nombre: c.pushName || c.name || ultimo?.pushName || null,
+        foto: c.profilePicUrl || null,
+        ultimoTexto: ultimo ? textoDeMensaje(ultimo) : '',
+        ultimoDeMi: Boolean(ultimo?.key?.fromMe),
+        ts,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.ts - a.ts);
+}
+
+function normalizarMensajes(resp) {
+  const arr = Array.isArray(resp) ? resp : resp?.messages?.records || resp?.records || [];
+  const total = resp?.messages?.pages ?? resp?.pages ?? 1;
+  const mensajes = arr
+    .map((m) => ({
+      id: m.key?.id || m.id,
+      deMi: Boolean(m.key?.fromMe),
+      texto: textoDeMensaje(m),
+      ts: Number(m.messageTimestamp) || 0,
+      nombre: m.pushName || null,
+    }))
+    .filter((m) => m.texto)
+    .sort((a, b) => a.ts - b.ts);
+  return { mensajes, paginas: total };
+}
+
+module.exports = { cliente, normalizarChats, normalizarMensajes, textoDeMensaje };

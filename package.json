@@ -1,0 +1,30 @@
+{
+  "name": "crm-bots",
+  "version": "1.0.0",
+  "description": "CRM para bots de WhatsApp (Evolution + n8n) con fábrica de bots. PC Workers.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/*.test.js",
+    "admin": "node src/cli.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pcworkersoficial/crm-bots.git"
+  },
+  "author": "PC Workers",
+  "license": "UNLICENSED",
+  "homepage": "https://github.com/pcworkersoficial/crm-bots#readme",
+  "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/static": "^11.0.0",
+    "better-sqlite3": "^13.2.0",
+    "fastify": "^5.12.8"
+  },
+  "type": "commonjs",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  }
+}
