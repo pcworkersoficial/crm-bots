@@ -21,6 +21,7 @@ function armar() {
       { key: { id: 'b', fromMe: true }, message: { conversation: 'respuesta' }, messageTimestamp: 20 },
       { key: { id: 'a', fromMe: false }, message: { conversation: 'pregunta' }, messageTimestamp: 10 },
     ] } }),
+    mensajesTodos: async () => ({ messages: { pages: 1, records: [] } }),
     enviarTexto: async (inst, numero, texto) => { enviados.push({ inst, numero, texto }); return {}; },
   };
   const app = construir({ db, evolution, logger: false });
@@ -108,6 +109,12 @@ test('cada empresa ve solo sus bots y sus charlas', async () => {
   assert.equal(env.statusCode, 200);
   assert.deepEqual(enviados, [{ inst: 'herlam', numero: '5491111111111', texto: 'Hola Ana' }]);
   assert.equal((await pedir(app, ag, 'POST', `/api/bots/${b2}/chats/x/enviar`, { texto: 'a' })).statusCode, 400);
+
+  const res = (await pedir(app, ag, 'GET', '/api/resumen')).json();
+  assert.deepEqual(res.map((b) => b.nombre), ['Lara']);
+  assert.equal(res[0].estado, 'open');
+  const resSu = (await pedir(app, su, 'GET', '/api/resumen?recargar=1')).json();
+  assert.deepEqual(resSu.map((b) => b.nombre).sort(), ['Lara', 'Mateo']);
 });
 
 test('un admin de empresa no toca usuarios de otra', async () => {

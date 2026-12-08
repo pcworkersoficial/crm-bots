@@ -33,6 +33,8 @@ function cliente({ url = process.env.EVOLUTION_URL, apikey = process.env.EVOLUTI
     chats: (inst) => llamar('POST', `/chat/findChats/${enc(inst)}`, {}),
     mensajes: (inst, remoteJid, pagina = 1) =>
       llamar('POST', `/chat/findMessages/${enc(inst)}`, { where: { key: { remoteJid } }, page: pagina, offset: 50 }),
+    mensajesTodos: (inst, pagina = 1) =>
+      llamar('POST', `/chat/findMessages/${enc(inst)}`, { where: {}, page: pagina, offset: 250 }),
     enviarTexto: (inst, numero, texto) =>
       llamar('POST', `/message/sendText/${enc(inst)}`, { number: numero, text: texto }),
   };

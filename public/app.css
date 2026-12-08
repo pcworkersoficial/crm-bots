@@ -71,7 +71,9 @@ td .btn{padding:6px 10px;font-size:13px;margin-right:6px}
 .tag.off{color:var(--error);border-color:rgba(248,113,113,.4)}
 
 @media (max-width:760px){
-  .top nav{margin-left:0}
+  .top{flex-wrap:wrap;row-gap:6px}
+  .top nav{margin-left:0;order:3;width:100%}
+  main{height:calc(100% - 101px)}
   .top .yo span{display:none}
   .bandeja{grid-template-columns:1fr}
   .bandeja.abierta .lista{display:none}
@@ -79,3 +81,29 @@ td .btn{padding:6px 10px;font-size:13px;margin-right:6px}
   .conv .cab .volver{display:inline-block}
   .msg{max-width:88%}
 }
+
+/* Resumen */
+.res-cab{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.res-cab h2{margin:0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}
+.kpi{background:var(--panel);border:1px solid var(--borde);border-radius:14px;padding:14px}
+.kpi small{display:block;color:var(--suave);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.kpi b{display:block;font-size:28px;margin:4px 0 2px}
+.nota{font-size:13px;color:var(--suave)}
+.nota.bien{color:var(--ok)}.nota.alerta{color:var(--alerta)}.nota.mal{color:var(--error)}
+.bot{background:var(--panel2);border:1px solid var(--borde);border-radius:18px;padding:16px;margin:16px 0}
+.bot-cab{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.bot-cab h3{margin:0;font-size:20px}.bot-cab small{color:var(--suave)}
+.graficos{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px}
+.gbox{background:var(--panel);border:1px solid var(--borde);border-radius:14px;padding:14px;margin-top:10px}
+.gbox h4{margin:0 0 8px;font-size:14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.graf{width:100%;height:auto;display:block}
+.graf .ent{fill:var(--acento)}.graf .sal{fill:#6E8BB8}
+.graf .eje{fill:var(--suave);font-size:11px}
+.ley{font-size:12px;font-weight:400;color:var(--suave);display:inline-flex;align-items:center;gap:5px}
+.ley::before{content:"";width:10px;height:10px;border-radius:3px;background:var(--acento)}
+.ley.sal::before{background:#6E8BB8}
+.pend{display:grid;grid-template-columns:1fr auto;gap:2px 10px;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--borde);padding:10px 2px;cursor:pointer}
+.pend:hover{background:var(--panel2)}
+.pend small{color:var(--alerta)}
+.pend span{grid-column:1/-1;color:var(--suave);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

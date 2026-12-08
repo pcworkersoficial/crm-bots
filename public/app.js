@@ -3,7 +3,8 @@
   'use strict';
   var app = document.getElementById('app');
   var yo = null;
-  var vista = 'bandeja';
+  var vista = 'resumen';
+  var abrirLuego = null; // {bot, jid}: charla a abrir al entrar a la bandeja
   var timer = null;
 
   // ---------- utilidades ----------
@@ -45,7 +46,7 @@
     app.appendChild(barra());
     var main = h('main');
     app.appendChild(main);
-    if (vista === 'admin') admin(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else bandeja(main);
+    if (vista === 'admin') admin(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else resumen(main);
   }
 
   function login() {
@@ -74,7 +75,7 @@
       e.preventDefault(); err.textContent = '';
       if (n.value !== n2.value) { err.textContent = 'Las contraseñas nuevas no coinciden'; return; }
       api('POST', '/api/cambiar-clave', { actual: a.value, nueva: n.value })
-        .then(function () { vista = 'bandeja'; return cargarYo(); }).catch(function (x) { err.textContent = x.message; });
+        .then(function () { vista = 'resumen'; return cargarYo(); }).catch(function (x) { err.textContent = x.message; });
     } } }, [
       h('h1', { text: 'Cambiar contraseña' }),
       h('p', { class: 'sub', text: obligatorio ? 'Antes de seguir, elegí una contraseña tuya (mínimo 10 caracteres).' : 'Mínimo 10 caracteres.' }),
@@ -95,7 +96,7 @@
     var esAdmin = yo.rol === 'superadmin' || yo.rol === 'admin';
     return h('header', { class: 'top' }, [
       h('b', { text: 'CRM' }),
-      h('nav', {}, [tab('bandeja', 'Charlas'), esAdmin ? tab('admin', 'Administrar') : null]),
+      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), esAdmin ? tab('admin', 'Administrar') : null]),
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         h('button', { class: 'btn sec', text: 'Contraseña', on: { click: function () { vista = 'clave'; pintar(); } } }),
@@ -186,9 +187,127 @@
         sel.hidden = true; est.hidden = true; return;
       }
       bots.forEach(function (b) { sel.appendChild(h('option', { value: b.id, text: b.nombre + (yo.rol === 'superadmin' ? ' · ' + b.empresa : '') })); });
+      var pedido = abrirLuego; abrirLuego = null;
+      if (pedido) sel.value = String(pedido.bot);
       cargarChats();
+      if (pedido) {
+        api('GET', '/api/bots/' + sel.value + '/chats').then(function (l) {
+          chats = l; pintarLista();
+          var c = l.filter(function (x) { return x.jid === pedido.jid; })[0];
+          if (c) abrir(c);
+        });
+      }
       timer = setInterval(function () { cargarChats(); if (actual && actual._recargar) actual._recargar(); }, 10000);
     });
+  }
+
+  // ---------- Resumen (dashboard) ----------
+  var SVG = 'http://www.w3.org/2000/svg';
+  function s(tag, attrs, hijos) {
+    var e = document.createElementNS(SVG, tag);
+    Object.keys(attrs || {}).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+    (hijos || []).forEach(function (c) { e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+    return e;
+  }
+  function graficoDias(dias) {
+    var W = 560, H = 170, pad = 24, n = dias.length, ancho = (W - pad * 2) / n;
+    var max = Math.max(1, Math.max.apply(null, dias.map(function (d) { return Math.max(d.entrantes, d.salientes); })));
+    var g = s('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'graf', role: 'img', 'aria-label': 'Mensajes por día' });
+    dias.forEach(function (d, i) {
+      var x = pad + i * ancho, bw = Math.max(4, ancho / 2 - 6);
+      [[d.entrantes, 'ent', 0], [d.salientes, 'sal', bw + 3]].forEach(function (v) {
+        var alto = Math.round((v[0] / max) * (H - 50));
+        var r = s('rect', { x: x + 4 + v[2], y: H - 26 - alto, width: bw, height: Math.max(alto, 1), rx: 3, class: v[1] });
+        r.appendChild(s('title', {}, [(v[1] === 'ent' ? 'Recibidos: ' : 'Enviados: ') + v[0]]));
+        g.appendChild(r);
+      });
+      var f = d.fecha.split('-');
+      g.appendChild(s('text', { x: x + ancho / 2, y: H - 8, 'text-anchor': 'middle', class: 'eje' }, [f[2] + '/' + f[1]]));
+    });
+    return g;
+  }
+  function graficoHoras(horas) {
+    var W = 560, H = 90, pad = 10, ancho = (W - pad * 2) / 24;
+    var max = Math.max(1, Math.max.apply(null, horas));
+    var g = s('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'graf', role: 'img', 'aria-label': 'Mensajes recibidos por hora' });
+    horas.forEach(function (n, i) {
+      var alto = Math.round((n / max) * (H - 30));
+      var r = s('rect', { x: pad + i * ancho + 2, y: H - 18 - alto, width: ancho - 4, height: Math.max(alto, 1), rx: 2, class: 'ent' });
+      r.appendChild(s('title', {}, [i + ' h: ' + n + ' mensajes']));
+      g.appendChild(r);
+      if (i % 3 === 0) g.appendChild(s('text', { x: pad + i * ancho + ancho / 2, y: H - 4, 'text-anchor': 'middle', class: 'eje' }, [String(i)]));
+    });
+    return g;
+  }
+  function hace(ts) {
+    var m = Math.round((Date.now() / 1000 - ts) / 60);
+    if (m < 60) return 'hace ' + m + ' min';
+    var hs = Math.round(m / 60);
+    return hs < 24 ? 'hace ' + hs + ' h' : 'hace ' + Math.round(hs / 24) + ' días';
+  }
+  function resumen(main) {
+    var cont = h('div', { class: 'admin resumen' });
+    main.appendChild(cont);
+    var cuerpo = h('div', {}, [h('p', { class: 'cargando', text: 'Calculando…' })]);
+    var btn = h('button', { class: 'btn sec', text: 'Actualizar' });
+    cont.appendChild(h('div', { class: 'res-cab' }, [h('h2', { text: 'Resumen de los últimos 7 días' }), btn]));
+    cont.appendChild(cuerpo);
+    function cargar(forzar) {
+      btn.disabled = true;
+      api('GET', '/api/resumen' + (forzar ? '?recargar=1' : '')).then(function (lista) {
+        cuerpo.textContent = '';
+        if (!lista.length) {
+          cuerpo.appendChild(h('div', { class: 'vacio', text: yo.rol === 'superadmin' ? 'Cargá tus bots en Administrar para ver el resumen.' : 'Tu empresa todavía no tiene bots.' }));
+          return;
+        }
+        if (lista.length > 1) {
+          var tot = { hoy: 0, sem: 0, pend: 0, caidos: 0 };
+          lista.forEach(function (b) { if (b.error) return; tot.hoy += b.charlasHoy; tot.sem += b.charlasSemana; tot.pend += b.sinResponder.length; if (b.estado !== 'open') tot.caidos++; });
+          cuerpo.appendChild(h('div', { class: 'kpis' }, [
+            kpi('Bots', String(lista.length), tot.caidos ? tot.caidos + ' desconectado' + (tot.caidos > 1 ? 's' : '') : 'todos conectados', tot.caidos ? 'mal' : 'bien'),
+            kpi('Charlas hoy', String(tot.hoy)), kpi('Charlas en 7 días', String(tot.sem)),
+            kpi('Esperando respuesta', String(tot.pend), tot.pend ? 'hace más de 15 min' : 'al día', tot.pend ? 'alerta' : 'bien'),
+          ]));
+        }
+        lista.forEach(function (b) { cuerpo.appendChild(tarjetaBot(b)); });
+      }).catch(function (x) { cuerpo.textContent = ''; cuerpo.appendChild(h('p', { class: 'error', text: x.message })); })
+        .finally(function () { btn.disabled = false; });
+    }
+    function kpi(titulo, valor, nota, tono) {
+      return h('div', { class: 'kpi' }, [h('small', { text: titulo }), h('b', { text: valor }), nota ? h('span', { class: 'nota ' + (tono || ''), text: nota }) : null]);
+    }
+    function tarjetaBot(b) {
+      var t = h('section', { class: 'bot' });
+      var conectado = b.estado === 'open';
+      t.appendChild(h('div', { class: 'bot-cab' }, [
+        h('div', {}, [h('h3', { text: b.nombre }), yo.rol === 'superadmin' ? h('small', { text: b.empresa }) : null]),
+        b.error ? h('span', { class: 'nota mal', text: b.error })
+          : h('span', { class: 'estado' + (conectado ? ' open' : '') }, [h('i'), conectado ? 'WhatsApp conectado' : 'WhatsApp desconectado (' + b.estado + ')']),
+      ]));
+      if (b.error) return t;
+      t.appendChild(h('div', { class: 'kpis' }, [
+        kpi('Charlas hoy', String(b.charlasHoy)),
+        kpi('Charlas en 7 días', String(b.charlasSemana)),
+        kpi('Mensajes recibidos', String(b.mensajes.entrantes), b.mensajes.salientes + ' respuestas enviadas'),
+        kpi('Hora pico', b.picoHora == null ? '—' : b.picoHora + ' h', 'cuando más escriben'),
+      ]));
+      t.appendChild(h('div', { class: 'graficos' }, [
+        h('div', { class: 'gbox' }, [h('h4', {}, ['Mensajes por día ', h('span', { class: 'ley ent', text: 'recibidos' }), h('span', { class: 'ley sal', text: 'enviados' })]), graficoDias(b.dias)]),
+        h('div', { class: 'gbox' }, [h('h4', { text: 'A qué hora escriben' }), graficoHoras(b.horas)]),
+      ]));
+      var pend = h('div', { class: 'gbox' }, [h('h4', { text: 'Esperando respuesta (' + b.sinResponder.length + ')' })]);
+      if (!b.sinResponder.length) pend.appendChild(h('p', { class: 'nota bien', text: 'Nadie esperando. 👌' }));
+      b.sinResponder.forEach(function (c) {
+        pend.appendChild(h('button', { class: 'pend', on: { click: function () { abrirLuego = { bot: b.id, jid: c.jid }; vista = 'bandeja'; pintar(); } } }, [
+          h('b', { text: c.nombre }), h('small', { text: hace(c.desde) }), h('span', { text: c.texto || '' }),
+        ]));
+      });
+      t.appendChild(pend);
+      return t;
+    }
+    btn.addEventListener('click', function () { cargar(true); });
+    cargar(false);
+    timer = setInterval(function () { cargar(false); }, 60000);
   }
 
   // ---------- Administrar ----------

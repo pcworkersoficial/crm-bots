@@ -4,6 +4,7 @@ const Fastify = require('fastify');
 const { abrir } = require('./db');
 const A = require('./auth');
 const evo = require('./evolution');
+const metricas = require('./metricas');
 
 function construir({ db = abrir(), evolution = evo.cliente(), logger = true } = {}) {
   const app = Fastify({ logger, trustProxy: true, bodyLimit: 256 * 1024 });
@@ -222,6 +223,23 @@ function construir({ db = abrir(), evolution = evo.cliente(), logger = true } = 
       await evolution.enviarTexto(b.instancia, req.params.jid.split('@')[0], texto);
       return { ok: true };
     } catch (e) { return falla(rep, 502, e.message); }
+  });
+
+  // ---------- Dashboard ----------
+  app.get('/api/resumen', async (req) => {
+    const sql = 'SELECT b.*, e.nombre AS empresa FROM bots b JOIN empresas e ON e.id = b.empresa_id';
+    const bots = req.usuario.rol === 'superadmin'
+      ? db.prepare(sql + ' WHERE e.activa = 1 ORDER BY e.nombre, b.nombre').all()
+      : db.prepare(sql + ' WHERE b.empresa_id = ? ORDER BY b.nombre').all(req.usuario.empresa_id);
+    const forzar = req.query.recargar === '1';
+    return Promise.all(bots.map(async (b) => {
+      try {
+        const r = await metricas.resumen(evolution, b.instancia, { minutos: forzar ? 0 : 3 });
+        return { id: b.id, nombre: b.nombre, empresa: b.empresa, ...r };
+      } catch (e) {
+        return { id: b.id, nombre: b.nombre, empresa: b.empresa, error: e.message };
+      }
+    }));
   });
 
   app.get('/salud', async () => ({ ok: true }));
