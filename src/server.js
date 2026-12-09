@@ -5,6 +5,8 @@ const { abrir } = require('./db');
 const A = require('./auth');
 const evo = require('./evolution');
 const metricas = require('./metricas');
+const P = require('./pausas');
+const crypto = require('node:crypto');
 
 function construir({ db = abrir(), evolution = evo.cliente(), logger = true } = {}) {
   const app = Fastify({ logger, trustProxy: true, bodyLimit: 256 * 1024 });
@@ -202,8 +204,11 @@ function construir({ db = abrir(), evolution = evo.cliente(), logger = true } = 
 
   app.get('/api/bots/:id/chats', async (req, rep) => {
     const b = botVisible(req, rep); if (!b) return rep;
-    try { return evo.normalizarChats(await evolution.chats(b.instancia)).slice(0, 300); }
-    catch (e) { return falla(rep, 502, e.message); }
+    try {
+      const pausas = P.deInstancia(db, b.instancia);
+      return evo.normalizarChats(await evolution.chats(b.instancia)).slice(0, 300)
+        .map((c) => ({ ...c, pausa: pausas.get(c.numero) || null }));
+    } catch (e) { return falla(rep, 502, e.message); }
   });
 
   app.get('/api/bots/:id/chats/:jid/mensajes', async (req, rep) => {
@@ -221,8 +226,45 @@ function construir({ db = abrir(), evolution = evo.cliente(), logger = true } = 
     if (!texto || texto.length > 4000) return falla(rep, 400, 'Escribí un mensaje (hasta 4000 caracteres)');
     try {
       await evolution.enviarTexto(b.instancia, req.params.jid.split('@')[0], texto);
-      return { ok: true };
+      // Si contesta una persona, el bot se calla un rato en esa charla para no pisarla.
+      const pausa = P.pausar(db, b.instancia, req.params.jid, {
+        minutos: P.AUTO_MINUTOS, por: req.usuario.nombre, motivo: 'respuesta', soloAlargar: true,
+      });
+      return { ok: true, pausa };
     } catch (e) { return falla(rep, 502, e.message); }
+  });
+
+  // ---------- Pausa del bot por charla ----------
+  app.post('/api/bots/:id/chats/:jid/pausa', async (req, rep) => {
+    const b = botVisible(req, rep); if (!b) return rep;
+    if (!jidValido(req.params.jid)) return falla(rep, 400, 'Chat inválido');
+    const minutos = Number(req.body?.minutos);
+    if (!P.OPCIONES.includes(minutos)) return falla(rep, 400, 'Elegí por cuánto tiempo pausar');
+    return { pausa: P.pausar(db, b.instancia, req.params.jid, { minutos, por: req.usuario.nombre }) };
+  });
+
+  app.delete('/api/bots/:id/chats/:jid/pausa', async (req, rep) => {
+    const b = botVisible(req, rep); if (!b) return rep;
+    if (!jidValido(req.params.jid)) return falla(rep, 400, 'Chat inválido');
+    P.reanudar(db, b.instancia, req.params.jid);
+    return { ok: true };
+  });
+
+  // ---------- Consulta interna para n8n ----------
+  // Solo desde adentro de la red de Docker (sin pasar por el proxy) y con el token de INTERNO_TOKEN.
+  const tokenInterno = process.env.INTERNO_TOKEN || '';
+  const tokenOk = (t) => {
+    if (tokenInterno.length < 16 || typeof t !== 'string') return false;
+    const a = Buffer.from(t); const z = Buffer.from(tokenInterno);
+    return a.length === z.length && crypto.timingSafeEqual(a, z);
+  };
+  app.get('/interno/pausa', async (req, rep) => {
+    if (req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || !tokenOk(req.headers['x-token'])) return falla(rep, 403, 'No permitido');
+    const instancia = String(req.query.instancia || '');
+    const jid = String(req.query.jid || '');
+    if (!instancia || !jid) return falla(rep, 400, 'Faltan instancia o jid');
+    const p = P.activa(db, instancia, jid);
+    return { pausado: Boolean(p), hasta: p?.hasta || null };
   });
 
   // ---------- Dashboard ----------

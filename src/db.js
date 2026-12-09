@@ -44,6 +44,16 @@ const MIGRACIONES = [
      workflow_id TEXT,
      creado TEXT NOT NULL DEFAULT (datetime('now'))
    );`,
+  // hasta: fecha UTC 'YYYY-MM-DD HH:MM:SS' en que vuelve el bot; NULL = hasta que alguien la reanude.
+  `CREATE TABLE bot_pausas (
+     instancia TEXT NOT NULL,
+     numero TEXT NOT NULL,
+     hasta TEXT,
+     por TEXT,
+     motivo TEXT NOT NULL DEFAULT 'manual',
+     creada TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (instancia, numero)
+   );`,
 ];
 
 function migrar(db) {

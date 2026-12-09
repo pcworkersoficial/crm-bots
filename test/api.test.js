@@ -135,3 +135,48 @@ test('normaliza mensajes de varias formas', () => {
   assert.equal(evo.textoDeMensaje({ message: { audioMessage: {} } }), '🎤 Audio');
   assert.deepEqual(evo.normalizarMensajes([]).mensajes, []);
 });
+
+test('pausa del bot por charla: manual, automática al responder y consulta de n8n', async () => {
+  process.env.INTERNO_TOKEN = 'token-interno-de-prueba-123';
+  const { db, app, enviados } = armar();
+  db.prepare("INSERT INTO empresas (id, nombre) VALUES (1, 'PCW'), (2, 'Otra')").run();
+  db.prepare("INSERT INTO bots (id, empresa_id, nombre, instancia) VALUES (1, 1, 'Mateo', 'pcworkers'), (2, 2, 'Lara', 'herlam')").run();
+  crearUsuario(db, { email: 'ag@x.com', rol: 'agente', empresa: 1 });
+  const s = await entrar(app, 'ag@x.com');
+  const jid = encodeURIComponent('5491111111111@s.whatsapp.net');
+  const consultar = (headers = {}) => app.inject({ method: 'GET',
+    url: '/interno/pausa?instancia=pcworkers&jid=5491111111111@s.whatsapp.net',
+    headers: { 'x-token': 'token-interno-de-prueba-123', ...headers } });
+
+  assert.equal((await consultar()).json().pausado, false);
+  assert.equal((await consultar({ 'x-token': 'otro' })).statusCode, 403);
+  assert.equal((await consultar({ 'x-forwarded-for': '1.2.3.4' })).statusCode, 403);
+
+  assert.equal((await pedir(app, s, 'POST', `/api/bots/1/chats/${jid}/pausa`, { minutos: 7 })).statusCode, 400);
+  assert.equal((await pedir(app, s, 'POST', `/api/bots/2/chats/${jid}/pausa`, { minutos: 30 })).statusCode, 404);
+  const p = await pedir(app, s, 'POST', `/api/bots/1/chats/${jid}/pausa`, { minutos: 0 });
+  assert.equal(p.json().pausa.hasta, null);
+  const q = (await consultar()).json();
+  assert.equal(q.pausado, true);
+  // El mismo número con @lid también queda pausado.
+  const lid = await app.inject({ method: 'GET', url: '/interno/pausa?instancia=pcworkers&jid=5491111111111@lid',
+    headers: { 'x-token': 'token-interno-de-prueba-123' } });
+  assert.equal(lid.json().pausado, true);
+
+  const chats = (await pedir(app, s, 'GET', '/api/bots/1/chats')).json();
+  assert.ok(chats.find((c) => c.numero === '5491111111111').pausa);
+  assert.equal(chats.find((c) => c.numero === '5491122222222').pausa, null);
+
+  // Responder desde el panel no acorta una pausa indefinida.
+  const r = await pedir(app, s, 'POST', `/api/bots/1/chats/${jid}/enviar`, { texto: 'hola, te atiendo yo' });
+  assert.equal(r.json().pausa.hasta, null);
+  assert.equal(enviados.length, 1);
+
+  await pedir(app, s, 'DELETE', `/api/bots/1/chats/${jid}/pausa`);
+  assert.equal((await consultar()).json().pausado, false);
+
+  // Responder sin pausa previa pausa el bot un rato.
+  const r2 = await pedir(app, s, 'POST', `/api/bots/1/chats/${jid}/enviar`, { texto: 'otra' });
+  assert.ok(r2.json().pausa.hasta);
+  assert.equal((await consultar()).json().pausado, true);
+});

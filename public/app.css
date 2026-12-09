@@ -107,3 +107,10 @@ td .btn{padding:6px 10px;font-size:13px;margin-right:6px}
 .pend:hover{background:var(--panel2)}
 .pend small{color:var(--alerta)}
 .pend span{grid-column:1/-1;color:var(--suave);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Pausa del bot por charla */
+.conv .cab .quien{flex:1;min-width:0}
+.pausa-caja{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.pausa-caja select{width:auto;padding:7px 10px;font-size:13px}
+.pausa-caja .btn{padding:6px 10px;font-size:13px}
+.tag.pausa{border-color:#b7791f;color:#f6c76b;margin-left:6px}

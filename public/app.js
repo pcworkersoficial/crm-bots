@@ -36,6 +36,12 @@
       ? d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })
       : d.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
   }
+  // 'YYYY-MM-DD HH:MM:SS' en UTC (como lo guarda el servidor) → hora local; si no es hoy, con la fecha.
+  function horaUtc(txt) {
+    var d = new Date(txt.replace(' ', 'T') + 'Z');
+    var hm = d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === new Date().toDateString() ? hm : hm + ' del ' + d.toLocaleDateString('es-AR', { day: 'numeric', month: 'numeric' });
+  }
   function limpiar() { if (timer) { clearInterval(timer); timer = null; } app.textContent = ''; }
 
   // ---------- pantallas ----------
@@ -125,7 +131,7 @@
         est.className = 'estado' + (r.estado === 'open' ? ' open' : '');
         est.lastChild.textContent = r.estado === 'open' ? 'WhatsApp conectado' : 'WhatsApp: ' + r.estado;
       }).catch(function (x) { est.className = 'estado'; est.lastChild.textContent = x.message; });
-      api('GET', '/api/bots/' + id + '/chats').then(function (l) { chats = l; pintarLista(); })
+      api('GET', '/api/bots/' + id + '/chats').then(function (l) { chats = l; pintarLista(); if (actual && actual._pausa) actual._pausa(); })
         .catch(function (x) { lista.textContent = ''; lista.appendChild(h('div', { class: 'vacio', text: x.message })); });
     }
     function pintarLista() {
@@ -135,7 +141,7 @@
       if (!f.length) { lista.appendChild(h('div', { class: 'vacio', text: chats.length ? 'Nada con esa búsqueda.' : 'Todavía no hay charlas.' })); return; }
       f.forEach(function (c) {
         lista.appendChild(h('button', { class: 'chat' + (actual && actual.jid === c.jid ? ' on' : ''), on: { click: function () { abrir(c); } } }, [
-          h('div', { class: 'n' }, [h('span', { text: c.nombre || ('+' + c.numero) }), h('small', { text: hora(c.ts) })]),
+          h('div', { class: 'n' }, [h('span', {}, [c.nombre || ('+' + c.numero), c.pausa ? h('span', { class: 'tag pausa', text: 'Bot en pausa' }) : null]), h('small', { text: hora(c.ts) })]),
           h('div', { class: 'u', text: (c.ultimoDeMi ? 'Vos/bot: ' : '') + (c.ultimoTexto || '') }),
         ]));
       });
@@ -151,15 +157,50 @@
         var t = txt.value.trim(); if (!t) return;
         btn.disabled = true; err.textContent = '';
         api('POST', '/api/bots/' + sel.value + '/chats/' + encodeURIComponent(c.jid) + '/enviar', { texto: t })
-          .then(function () { txt.value = ''; setTimeout(cargarMsgs, 800); })
+          .then(function (r) { txt.value = ''; if (r.pausa) { c.pausa = r.pausa; actualizarChat(); } setTimeout(cargarMsgs, 800); })
           .catch(function (x) { err.textContent = x.message; }).finally(function () { btn.disabled = false; txt.focus(); });
       }
       btn.addEventListener('click', mandar);
       txt.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); mandar(); } });
+      var cajaPausa = h('div', { class: 'pausa-caja' });
       conv.appendChild(h('div', { class: 'cab' }, [
         h('button', { class: 'btn sec volver', text: '←', 'aria-label': 'Volver', on: { click: function () { cont.classList.remove('abierta'); actual = null; } } }),
-        h('div', {}, [h('b', { text: c.nombre || ('+' + c.numero) }), h('div', { class: 'estado', text: '+' + c.numero })]),
+        h('div', { class: 'quien' }, [h('b', { text: c.nombre || ('+' + c.numero) }), h('div', { class: 'estado', text: '+' + c.numero })]),
+        cajaPausa,
       ]));
+      var rutaPausa = function () { return '/api/bots/' + sel.value + '/chats/' + encodeURIComponent(c.jid) + '/pausa'; };
+      function pintarPausa() {
+        var fresco = chats.filter(function (x) { return x.jid === c.jid; })[0];
+        if (fresco) c.pausa = fresco.pausa;
+        cajaPausa.textContent = '';
+        if (c.pausa) {
+          var txtP = c.pausa.hasta ? 'Bot en pausa hasta las ' + horaUtc(c.pausa.hasta) : 'Bot en pausa';
+          cajaPausa.appendChild(h('span', { class: 'tag pausa', text: txtP, title: c.pausa.por ? 'Pausado por ' + c.pausa.por : '' }));
+          cajaPausa.appendChild(h('button', { class: 'btn sec', text: 'Reanudar bot', on: { click: function () {
+            api('DELETE', rutaPausa()).then(function () { c.pausa = null; actualizarChat(); }).catch(function (x) { err.textContent = x.message; });
+          } } }));
+        } else {
+          var elegir = h('select', { 'aria-label': 'Pausar el bot en esta charla' }, [
+            h('option', { value: '', text: 'Pausar bot…' }),
+            h('option', { value: '30', text: '30 minutos' }),
+            h('option', { value: '120', text: '2 horas' }),
+            h('option', { value: '480', text: '8 horas' }),
+            h('option', { value: '1440', text: '24 horas' }),
+            h('option', { value: '0', text: 'Hasta que lo reanude' }),
+          ]);
+          elegir.addEventListener('change', function () {
+            if (elegir.value === '') return;
+            api('POST', rutaPausa(), { minutos: Number(elegir.value) })
+              .then(function (r) { c.pausa = r.pausa; actualizarChat(); }).catch(function (x) { err.textContent = x.message; });
+          });
+          cajaPausa.appendChild(elegir);
+        }
+      }
+      function actualizarChat() {
+        chats.forEach(function (x) { if (x.jid === c.jid) x.pausa = c.pausa; });
+        pintarLista(); pintarPausa();
+      }
+      c._pausa = pintarPausa;
       conv.appendChild(msgs);
       conv.appendChild(h('div', {}, [h('div', { class: 'enviar' }, [txt, btn]), err]));
       function cargarMsgs() {
@@ -174,6 +215,7 @@
           if (abajo || !msgs.dataset.listo) { msgs.scrollTop = msgs.scrollHeight; msgs.dataset.listo = '1'; }
         }).catch(function (x) { err.textContent = x.message; });
       }
+      pintarPausa();
       cargarMsgs();
       c._recargar = cargarMsgs;
     }

@@ -43,3 +43,20 @@ docker compose exec crm node src/cli.js crear-admin tu@email.com "Tu Nombre"
 
 Los datos quedan en el volumen `crm_datos` (SQLite). Backup:
 `docker compose exec crm node -e "require('better-sqlite3')('/app/data/crm.db').backup('/app/data/backup.db')"`
+
+## Pausa del bot por charla
+
+Desde **Charlas** se puede pausar el bot en una charla (30 min, 2 h, 8 h, 24 h o hasta reanudarlo).
+Cuando alguien contesta desde el panel, el bot se pausa solo en esa charla durante `PAUSA_AUTO_MINUTOS`
+(no acorta una pausa más larga que ya exista).
+
+El workflow de n8n consulta antes de contestar:
+
+```
+GET http://crm-bots:3000/interno/pausa?instancia=<instancia>&jid=<remoteJid>
+X-Token: <INTERNO_TOKEN>
+→ { "pausado": true|false, "hasta": "YYYY-MM-DD HH:MM:SS" (UTC) | null }
+```
+
+Solo responde desde adentro de la red de Docker (rechaza pedidos que vienen por el proxy).
+Si el CRM no responde, el nodo de n8n tiene que seguir de largo para que el bot no se quede mudo.
