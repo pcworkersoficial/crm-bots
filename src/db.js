@@ -54,6 +54,11 @@ const MIGRACIONES = [
      creada TEXT NOT NULL DEFAULT (datetime('now')),
      PRIMARY KEY (instancia, numero)
    );`,
+  // Bots hechos con la fábrica: datos del formulario (JSON), modo prueba y número que puede probarlo.
+  `ALTER TABLE bots ADD COLUMN fabrica INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE bots ADD COLUMN datos TEXT;
+   ALTER TABLE bots ADD COLUMN modo_prueba INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE bots ADD COLUMN numero_prueba TEXT;`,
 ];
 
 function migrar(db) {

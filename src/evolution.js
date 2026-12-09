@@ -37,6 +37,16 @@ function cliente({ url = process.env.EVOLUTION_URL, apikey = process.env.EVOLUTI
       llamar('POST', `/chat/findMessages/${enc(inst)}`, { where: {}, page: pagina, offset: 250 }),
     enviarTexto: (inst, numero, texto) =>
       llamar('POST', `/message/sendText/${enc(inst)}`, { number: numero, text: texto }),
+    // Fábrica de bots
+    crearInstancia: (inst, webhookUrl) => llamar('POST', '/instance/create', {
+      instanceName: inst, integration: 'WHATSAPP-BAILEYS', qrcode: true, groupsIgnore: true, rejectCall: false,
+      webhook: { url: webhookUrl, byEvents: false, base64: false, events: ['MESSAGES_UPSERT'] },
+    }),
+    conectar: (inst) => llamar('GET', `/instance/connect/${enc(inst)}`),
+    async borrarInstancia(inst) {
+      try { await llamar('DELETE', `/instance/logout/${enc(inst)}`); } catch { /* puede no estar conectada */ }
+      return llamar('DELETE', `/instance/delete/${enc(inst)}`);
+    },
   };
 }
 

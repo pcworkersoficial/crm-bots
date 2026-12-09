@@ -114,3 +114,20 @@ td .btn{padding:6px 10px;font-size:13px;margin-right:6px}
 .pausa-caja select{width:auto;padding:7px 10px;font-size:13px}
 .pausa-caja .btn{padding:6px 10px;font-size:13px}
 .tag.pausa{border-color:#b7791f;color:#f6c76b;margin-left:6px}
+
+/* Fábrica de bots */
+.tag.prueba{border-color:#b7791f;color:#f6c76b;margin-left:8px}
+.tag.ok{border-color:#2f855a;color:#68d391;margin-left:8px}
+td.acciones{white-space:nowrap}
+td.acciones .btn{margin:2px 4px 2px 0}
+.fabrica{background:var(--panel);border:1px solid var(--borde);border-radius:12px;padding:16px;margin:10px 0}
+.fabrica h3{margin:0 0 12px;font-size:16px}
+.grilla{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin-bottom:10px}
+.campo{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--suave)}
+.campo.ancho{grid-column:1/-1}
+.campo textarea{resize:vertical}
+.botones{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+pre.prompt{white-space:pre-wrap;background:var(--panel2);border:1px solid var(--borde);border-radius:10px;padding:12px;font-size:13px;max-height:420px;overflow:auto;margin-top:12px}
+.qr{text-align:center;margin:12px 0}
+.qr img{background:#fff;padding:8px;border-radius:8px}
+[hidden]{display:none!important}

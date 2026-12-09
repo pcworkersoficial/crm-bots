@@ -58,3 +58,17 @@ Las pausas viven en la tabla `bot_pausas (instancia, telefono, hasta, por)` del 
 
 `telefono` son solo los dígitos (con `@lid` se usa el número real de `remoteJidAlt`). Una pausa
 "hasta reanudar" se guarda con `hasta = 'infinity'`.
+
+## Fábrica de bots
+
+En **Administrar → Fábrica de bots** (solo admin general) se completa el formulario del negocio y el panel:
+
+1. arma el prompt (botón *Ver prompt* para revisarlo antes),
+2. crea y publica en n8n el workflow `fabrica-<instancia>` (mismo esquema que Lara: pausa, anti-bucle, derivación),
+3. crea la instancia en Evolution con el webhook apuntando a n8n y muestra el QR.
+
+El bot nace en **modo prueba**: solo le contesta al número de prueba. *Pasar a producción* lo abre a todos.
+*Editar* regenera el prompt y vuelve a publicar el workflow. *Eliminar* borra el workflow y la instancia.
+Si algo falla al crear, se deshace lo que se llegó a crear.
+
+Necesita en el `.env`: `N8N_API_KEY` (con `cargar-n8n-key.sh`), `N8N_CRED_POSTGRES_ID` y `N8N_CRED_GEMINI_ID`.

@@ -6,8 +6,10 @@ const A = require('./auth');
 const evo = require('./evolution');
 const metricas = require('./metricas');
 const P = require('./pausas');
+const F = require('./fabrica');
+const n8nApi = require('./n8n');
 
-function construir({ db = abrir(), evolution = evo.cliente(), logger = true, pausas } = {}) {
+function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas } = {}) {
   pausas = pausas || P.crear({ db });
   const app = Fastify({ logger, trustProxy: true, bodyLimit: 256 * 1024 });
   const cookieSegura = process.env.COOKIE_SECURE !== 'false';
@@ -232,6 +234,116 @@ function construir({ db = abrir(), evolution = evo.cliente(), logger = true, pau
         minutos: P.AUTO_MINUTOS, por: req.usuario.nombre, soloAlargar: true,
       }).catch((e) => { req.log.warn(e, 'pausa automática'); return null; });
       return { ok: true, pausa };
+    } catch (e) { return falla(rep, 502, e.message); }
+  });
+
+  // ---------- Fábrica de bots ----------
+  const cfgFabrica = () => ({
+    evoUrl: String(process.env.EVOLUTION_URL || '').replace(/\/+$/, ''),
+    evoKey: process.env.EVOLUTION_API_KEY || '',
+    n8nUrl: String(process.env.N8N_URL || 'http://bots-n8n-1:5678').replace(/\/+$/, ''),
+    credPostgres: { id: process.env.N8N_CRED_POSTGRES_ID || '', name: process.env.N8N_CRED_POSTGRES_NOMBRE || 'Postgres Bots' },
+    credGemini: { id: process.env.N8N_CRED_GEMINI_ID || '', name: process.env.N8N_CRED_GEMINI_NOMBRE || 'Google Gemini(PaLM) Api account' },
+    modelo: process.env.FABRICA_MODELO || 'models/gemini-3.5-flash-lite',
+  });
+  const faltaConfig = () => {
+    const c = cfgFabrica();
+    const falta = [];
+    if (!process.env.N8N_API_KEY) falta.push('la API key de n8n');
+    if (!c.evoUrl || !c.evoKey) falta.push('los datos de Evolution');
+    if (!c.credPostgres.id || !c.credGemini.id) falta.push('las credenciales de n8n (Postgres y Gemini)');
+    return falta;
+  };
+  const datosDe = (b) => { try { return JSON.parse(b.datos || '{}'); } catch { return {}; } };
+  const telPrueba = (v) => String(v || '').replace(/\D/g, '');
+
+  app.get('/api/fabrica/estado', { preHandler: soloSuper }, async () => ({ falta: faltaConfig() }));
+
+  app.post('/api/fabrica/vista-previa', { preHandler: soloSuper }, async (req, rep) => {
+    const v = F.validarDatos(req.body?.datos);
+    if (v.error) return falla(rep, 400, v.error);
+    return { prompt: F.generarPrompt(v.datos) };
+  });
+
+  app.post('/api/fabrica', { preHandler: soloSuper }, async (req, rep) => {
+    const b = req.body || {};
+    const falta = faltaConfig();
+    if (falta.length) return falla(rep, 400, 'Para usar la fábrica falta configurar: ' + falta.join(', '));
+    const instancia = String(b.instancia || '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(instancia)) return falla(rep, 400, 'La instancia va en minúsculas, sin espacios (letras, números, - o _)');
+    if (!db.prepare('SELECT 1 FROM empresas WHERE id = ?').get(b.empresa_id)) return falla(rep, 400, 'Elegí una empresa');
+    if (db.prepare('SELECT 1 FROM bots WHERE instancia = ?').get(instancia)) return falla(rep, 400, 'Esa instancia ya está cargada');
+    const v = F.validarDatos(b.datos);
+    if (v.error) return falla(rep, 400, v.error);
+    const numeroPrueba = telPrueba(b.numero_prueba);
+    if (numeroPrueba.length < 10) return falla(rep, 400, 'Poné el número desde el que vas a probar el bot (con código de país)');
+
+    const cfg = cfgFabrica();
+    const wf = F.workflow({ instancia, datos: v.datos, modoPrueba: true, numeroPrueba }, cfg);
+    let creado = null; let instanciaCreada = false;
+    try {
+      creado = await n8n.crear(wf);
+      await n8n.activar(creado.id);
+      await evolution.crearInstancia(instancia, `${cfg.n8nUrl}/webhook/${wf.webhookPath}`);
+      instanciaCreada = true;
+      const r = db.prepare(`INSERT INTO bots (empresa_id, nombre, instancia, workflow_id, fabrica, datos, modo_prueba, numero_prueba)
+                            VALUES (?, ?, ?, ?, 1, ?, 1, ?)`)
+        .run(b.empresa_id, v.datos.nombre_bot, instancia, creado.id, JSON.stringify(v.datos), numeroPrueba);
+      return { id: r.lastInsertRowid, workflow_id: creado.id };
+    } catch (e) {
+      req.log.error(e, 'fábrica: crear bot');
+      // Deshacer lo que se llegó a crear para no dejar basura.
+      if (instanciaCreada) await evolution.borrarInstancia(instancia).catch(() => {});
+      if (creado?.id) await n8n.borrar(creado.id).catch(() => {});
+      return falla(rep, 502, 'No se pudo crear el bot: ' + e.message);
+    }
+  });
+
+  function botDeFabrica(req, rep) {
+    const b = db.prepare('SELECT * FROM bots WHERE id = ? AND fabrica = 1').get(req.params.id);
+    if (!b) { falla(rep, 404, 'No existe ese bot de la fábrica'); return null; }
+    return b;
+  }
+
+  app.put('/api/fabrica/:id', { preHandler: soloSuper }, async (req, rep) => {
+    const b = botDeFabrica(req, rep); if (!b) return rep;
+    const v = req.body?.datos ? F.validarDatos(req.body.datos) : { datos: datosDe(b) };
+    if (v.error) return falla(rep, 400, v.error);
+    const modoPrueba = req.body?.modo_prueba != null ? Boolean(req.body.modo_prueba) : Boolean(b.modo_prueba);
+    const numeroPrueba = req.body?.numero_prueba != null ? telPrueba(req.body.numero_prueba) : b.numero_prueba;
+    if (modoPrueba && String(numeroPrueba || '').length < 10) return falla(rep, 400, 'En modo prueba hace falta el número que prueba el bot');
+    try {
+      const wf = F.actualizarConfig(await n8n.leer(b.workflow_id), { datos: v.datos, modoPrueba, numeroPrueba });
+      await n8n.actualizar(b.workflow_id, wf);
+      // Volver a publicar para que tome la versión nueva.
+      await n8n.activar(b.workflow_id).catch(async () => { await n8n.desactivar(b.workflow_id); await n8n.activar(b.workflow_id); });
+    } catch (e) {
+      req.log.error(e, 'fábrica: actualizar');
+      return falla(rep, 502, 'No se pudo actualizar el bot en n8n: ' + e.message);
+    }
+    db.prepare('UPDATE bots SET nombre = ?, datos = ?, modo_prueba = ?, numero_prueba = ? WHERE id = ?')
+      .run(v.datos.nombre_bot, JSON.stringify(v.datos), modoPrueba ? 1 : 0, numeroPrueba, b.id);
+    return { ok: true };
+  });
+
+  app.delete('/api/fabrica/:id', { preHandler: soloSuper }, async (req, rep) => {
+    const b = botDeFabrica(req, rep); if (!b) return rep;
+    const errores = [];
+    await evolution.borrarInstancia(b.instancia).catch((e) => errores.push(e.message));
+    if (b.workflow_id) await n8n.borrar(b.workflow_id).catch((e) => errores.push(e.message));
+    db.prepare('DELETE FROM bots WHERE id = ?').run(b.id);
+    return { ok: true, avisos: errores };
+  });
+
+  app.get('/api/bots/:id/qr', async (req, rep) => {
+    const b = botVisible(req, rep); if (!b) return rep;
+    if (!['superadmin', 'admin'].includes(req.usuario.rol)) return falla(rep, 403, 'Solo para administradores');
+    try {
+      const est = await evolution.estado(b.instancia);
+      const estado = est?.instance?.state || est?.state || 'desconocido';
+      if (estado === 'open') return { estado };
+      const r = await evolution.conectar(b.instancia);
+      return { estado, qr: r?.base64 || r?.qrcode?.base64 || null, codigo: r?.pairingCode || null };
     } catch (e) { return falla(rep, 502, e.message); }
   });
 

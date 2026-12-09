@@ -406,10 +406,22 @@
           box.textContent = '';
           var t = h('table', {}, [h('tr', {}, [h('th', { text: 'Bot' }), h('th', { text: 'Empresa' }), h('th', { text: 'Instancia en Evolution' }), h('th')])]);
           l.forEach(function (b) {
-            t.appendChild(h('tr', {}, [h('td', { text: b.nombre }), h('td', { text: b.empresa }), h('td', { text: b.instancia }),
-              h('td', {}, [h('button', { class: 'btn peligro', text: 'Quitar del CRM', on: { click: function () {
+            var acciones = b.fabrica ? [
+              h('button', { class: 'btn sec', text: 'QR', on: { click: function () { fabrica.qr(b); } } }),
+              h('button', { class: 'btn sec', text: 'Editar', on: { click: function () { fabrica.editar(b); } } }),
+              h('button', { class: 'btn' + (b.modo_prueba ? '' : ' sec'), text: b.modo_prueba ? 'Pasar a producción' : 'Volver a prueba', on: { click: function () {
+                var msg = b.modo_prueba ? '¿Pasar ' + b.nombre + ' a producción? Va a empezar a contestarle a TODOS los clientes.' : '¿Volver ' + b.nombre + ' a modo prueba? Solo le va a contestar al número de prueba.';
+                if (confirm(msg)) api('PUT', '/api/fabrica/' + b.id, { modo_prueba: !b.modo_prueba }).then(recargarTodo).catch(function (x) { alert(x.message); });
+              } } }),
+              h('button', { class: 'btn peligro', text: 'Eliminar', on: { click: function () {
+                if (confirm('¿Eliminar ' + b.nombre + ' por completo? Se borra el workflow de n8n y se desconecta el WhatsApp. No se puede deshacer.'))
+                  api('DELETE', '/api/fabrica/' + b.id).then(function (r) { if (r.avisos && r.avisos.length) alert('Ojo: ' + r.avisos.join(' · ')); recargarTodo(); });
+              } } }),
+            ] : [h('button', { class: 'btn peligro', text: 'Quitar del CRM', on: { click: function () {
                 if (confirm('¿Quitar ' + b.nombre + ' del CRM? El bot sigue andando en WhatsApp.')) api('DELETE', '/api/bots/' + b.id).then(recargarTodo);
-              } } })])]));
+              } } })];
+            t.appendChild(h('tr', {}, [h('td', {}, [b.nombre, b.fabrica ? h('span', { class: 'tag' + (b.modo_prueba ? ' prueba' : ' ok'), text: b.modo_prueba ? 'En prueba' : 'En producción' }) : null]),
+              h('td', { text: b.empresa }), h('td', { text: b.instancia }), h('td', { class: 'acciones' }, acciones)]));
           });
           if (!l.length) t.appendChild(h('tr', {}, [h('td', { colspan: 4, text: 'Todavía no hay bots cargados.' })]));
           box.appendChild(t);
@@ -466,12 +478,151 @@
       };
     }
 
+
+    // ---------- Fábrica de bots ----------
+    function seccionFabrica() {
+      var box = h('div');
+      cont.appendChild(h('h2', { text: 'Fábrica de bots' })); cont.appendChild(box);
+      var editando = null; // bot que se está editando, o null si es uno nuevo
+      var campos = {};
+      var err = h('p', { class: 'error' });
+      var vista = h('pre', { class: 'prompt', hidden: true });
+      var panelQr = h('div');
+      function campo(clave, etiqueta, opciones) {
+        opciones = opciones || {};
+        var el;
+        if (opciones.select) {
+          el = h('select', {}, opciones.select.map(function (o) { return h('option', { value: o[0], text: o[1] }); }));
+        } else if (opciones.largo) {
+          el = h('textarea', { rows: opciones.largo, placeholder: opciones.ph || '' });
+        } else {
+          el = h('input', { placeholder: opciones.ph || '' });
+        }
+        campos[clave] = el;
+        return h('label', { class: 'campo' + (opciones.ancho ? ' ancho' : '') }, [h('span', { text: etiqueta }), el]);
+      }
+      function datos() {
+        var d = {};
+        ['nombre_bot', 'negocio', 'rubro', 'tratamiento', 'tono', 'horarios', 'direccion', 'envios', 'pagos', 'productos', 'faq', 'derivar_cuando', 'numero_avisos', 'extra']
+          .forEach(function (k) { d[k] = campos[k].value; });
+        return d;
+      }
+      function llenar(d) {
+        Object.keys(campos).forEach(function (k) { if (d[k] != null) campos[k].value = d[k]; });
+      }
+      var empSel; var inst = h('input', { placeholder: 'ej: donpepe' }); var prueba = h('input', { placeholder: '5491112345678' });
+      var titulo = h('h3', { text: 'Bot nuevo' });
+      var botonCrear = h('button', { class: 'btn', type: 'submit', text: 'Crear bot (queda en modo prueba)' });
+      var botonCancelar = h('button', { class: 'btn sec', type: 'button', text: 'Cancelar edición', hidden: true, on: { click: function () { nuevo(); } } });
+      var filaInstancia = h('div', { class: 'grilla' });
+      var form = h('form', { class: 'fabrica', on: { submit: function (ev) {
+        ev.preventDefault(); err.textContent = ''; botonCrear.disabled = true;
+        var p = editando
+          ? api('PUT', '/api/fabrica/' + editando.id, { datos: datos(), numero_prueba: prueba.value })
+          : api('POST', '/api/fabrica', { empresa_id: Number(empSel.value), instancia: inst.value, numero_prueba: prueba.value, datos: datos() });
+        p.then(function (r) {
+          var era = editando; nuevo();
+          return recargarTodo().then(function () {
+            if (!era) mostrarQr({ id: r.id, nombre: 'el bot nuevo' });
+            else panelQr.textContent = '', panelQr.appendChild(h('div', { class: 'aviso', text: 'Listo: ' + era.nombre + ' quedó actualizado.' }));
+          });
+        }).catch(function (x) { err.textContent = x.message; }).finally(function () { botonCrear.disabled = false; });
+      } } });
+
+      function nuevo() {
+        editando = null; form.reset(); titulo.textContent = 'Bot nuevo';
+        botonCrear.textContent = 'Crear bot (queda en modo prueba)'; botonCancelar.hidden = true;
+        filaInstancia.hidden = false; vista.hidden = true;
+      }
+      function editar(b) {
+        editando = b; nuevo(); editando = b;
+        var d = {}; try { d = JSON.parse(b.datos || '{}'); } catch (e) { d = {}; }
+        llenar(d); prueba.value = b.numero_prueba || '';
+        titulo.textContent = 'Editando ' + b.nombre; botonCrear.textContent = 'Guardar cambios';
+        botonCancelar.hidden = false; filaInstancia.hidden = true;
+        form.scrollIntoView({ behavior: 'smooth' });
+      }
+      var tQr = null;
+      function mostrarQr(b) {
+        if (tQr) clearInterval(tQr);
+        panelQr.textContent = '';
+        var caja = h('div', { class: 'qr' }, [h('p', { text: 'Conectando ' + b.nombre + '…' })]);
+        panelQr.appendChild(caja);
+        panelQr.scrollIntoView({ behavior: 'smooth' });
+        var vueltas = 0;
+        function mirar() {
+          if (!document.body.contains(caja) || ++vueltas > 60) { clearInterval(tQr); return; }
+          api('GET', '/api/bots/' + b.id + '/qr').then(function (r) {
+            caja.textContent = '';
+            if (r.estado === 'open') {
+              clearInterval(tQr);
+              caja.appendChild(h('div', { class: 'aviso', text: '✅ WhatsApp conectado. El bot está en modo prueba: escribile desde el número de prueba. Cuando esté bien, tocá "Pasar a producción".' }));
+              return;
+            }
+            caja.appendChild(h('p', { text: 'En el celular del negocio: WhatsApp → Dispositivos vinculados → Vincular un dispositivo, y escaneá este código. Se renueva solo.' }));
+            if (r.qr) caja.appendChild(h('img', { src: r.qr, alt: 'Código QR para vincular WhatsApp', width: 260, height: 260 }));
+            else caja.appendChild(h('p', { text: 'Todavía no hay código. Esperá unos segundos…' }));
+            if (r.codigo) caja.appendChild(h('p', { text: 'O vinculá con el código: ' + r.codigo }));
+          }).catch(function (x) { caja.textContent = ''; caja.appendChild(h('p', { class: 'error', text: x.message })); });
+        }
+        mirar(); tQr = setInterval(mirar, 6000);
+      }
+
+      var cargado = false;
+      function cargar() {
+        empSel = selectorEmpresa();
+        if (cargado) { var viejo = filaInstancia.querySelector('select'); if (viejo) viejo.replaceWith(empSel); return Promise.resolve(); }
+        cargado = true;
+        return api('GET', '/api/fabrica/estado').then(function (est) {
+          box.textContent = '';
+          if (est.falta.length) box.appendChild(h('div', { class: 'aviso', text: 'Para crear bots falta configurar: ' + est.falta.join(', ') + '.' }));
+          filaInstancia.appendChild(h('label', { class: 'campo' }, [h('span', { text: 'Empresa' }), empSel]));
+          filaInstancia.appendChild(h('label', { class: 'campo' }, [h('span', { text: 'Instancia (sin espacios)' }), inst]));
+          var grilla = h('div', { class: 'grilla' }, [
+            h('label', { class: 'campo' }, [h('span', { text: 'Número que prueba el bot' }), prueba]),
+            campo('nombre_bot', 'Nombre del bot', { ph: 'ej: Sofi' }),
+            campo('negocio', 'Nombre del negocio', { ph: 'ej: Ferretería Don Pepe' }),
+            campo('numero_avisos', 'WhatsApp para avisos de derivación', { ph: '5491112345678 (opcional)' }),
+            campo('tratamiento', 'Trato', { select: [['vos', 'De vos'], ['usted', 'De usted']] }),
+            campo('tono', 'Tono', { select: [['cercano', 'Cercano'], ['profesional', 'Profesional']] }),
+            campo('rubro', '¿Qué hace el negocio?', { largo: 2, ancho: true, ph: 'Una o dos líneas: qué vende, dónde, para quién.' }),
+            campo('horarios', 'Horarios', { largo: 2 }),
+            campo('direccion', 'Dirección y zona', { largo: 2 }),
+            campo('envios', 'Envíos y entregas', { largo: 2 }),
+            campo('pagos', 'Medios de pago', { largo: 2 }),
+            campo('productos', 'Productos, servicios y precios', { largo: 7, ancho: true, ph: 'Pegá la lista. Lo que no esté acá, el bot no lo inventa: deriva.' }),
+            campo('faq', 'Preguntas frecuentes', { largo: 5, ancho: true }),
+            campo('derivar_cuando', '¿Cuándo pasar a una persona?', { largo: 2, ancho: true, ph: 'Vacío = reclamos, presupuestos especiales o si piden hablar con alguien.' }),
+            campo('extra', 'Indicaciones extra', { largo: 3, ancho: true }),
+          ]);
+          form.appendChild(titulo);
+          form.appendChild(filaInstancia);
+          form.appendChild(grilla);
+          form.appendChild(h('div', { class: 'botones' }, [
+            botonCrear,
+            h('button', { class: 'btn sec', type: 'button', text: 'Ver prompt', on: { click: function () {
+              err.textContent = '';
+              api('POST', '/api/fabrica/vista-previa', { datos: datos() })
+                .then(function (r) { vista.textContent = r.prompt; vista.hidden = false; }).catch(function (x) { err.textContent = x.message; });
+            } } }),
+            botonCancelar,
+          ]));
+          form.appendChild(err);
+          form.appendChild(vista);
+          box.appendChild(form);
+          box.appendChild(panelQr);
+        });
+      }
+      return { cargar: cargar, editar: editar, qr: mostrarQr };
+    }
+
     var cargarEmp = esSuper ? seccionEmpresas() : null;
     var cargarBots = esSuper ? seccionBots() : null;
+    var fabrica = esSuper ? seccionFabrica() : null;
     var cargarUsu = seccionUsuarios();
     function recargarTodo() {
       return (cargarEmp ? cargarEmp() : Promise.resolve()).then(function () {
-        return Promise.all([cargarBots ? cargarBots() : null, cargarUsu()]);
+        return Promise.all([cargarBots ? cargarBots() : null, cargarUsu(), fabrica ? fabrica.cargar() : null]);
       });
     }
     recargarTodo();
