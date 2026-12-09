@@ -6,9 +6,9 @@ const A = require('./auth');
 const evo = require('./evolution');
 const metricas = require('./metricas');
 const P = require('./pausas');
-const crypto = require('node:crypto');
 
-function construir({ db = abrir(), evolution = evo.cliente(), logger = true } = {}) {
+function construir({ db = abrir(), evolution = evo.cliente(), logger = true, pausas } = {}) {
+  pausas = pausas || P.crear({ db });
   const app = Fastify({ logger, trustProxy: true, bodyLimit: 256 * 1024 });
   const cookieSegura = process.env.COOKIE_SECURE !== 'false';
 
@@ -205,9 +205,10 @@ function construir({ db = abrir(), evolution = evo.cliente(), logger = true } = 
   app.get('/api/bots/:id/chats', async (req, rep) => {
     const b = botVisible(req, rep); if (!b) return rep;
     try {
-      const pausas = P.deInstancia(db, b.instancia);
-      return evo.normalizarChats(await evolution.chats(b.instancia)).slice(0, 300)
-        .map((c) => ({ ...c, pausa: pausas.get(c.numero) || null }));
+      const lista = evo.normalizarChats(await evolution.chats(b.instancia)).slice(0, 300);
+      // Si la base de pausas no responde, la bandeja igual se muestra.
+      const mapa = await pausas.deInstancia(b.instancia).catch((e) => { req.log.warn(e, 'pausas'); return new Map(); });
+      return lista.map((c) => ({ ...c, pausa: mapa.get(P.telefonoDe(c.jid)) || null }));
     } catch (e) { return falla(rep, 502, e.message); }
   });
 
@@ -227,9 +228,9 @@ function construir({ db = abrir(), evolution = evo.cliente(), logger = true } = 
     try {
       await evolution.enviarTexto(b.instancia, req.params.jid.split('@')[0], texto);
       // Si contesta una persona, el bot se calla un rato en esa charla para no pisarla.
-      const pausa = P.pausar(db, b.instancia, req.params.jid, {
-        minutos: P.AUTO_MINUTOS, por: req.usuario.nombre, motivo: 'respuesta', soloAlargar: true,
-      });
+      const pausa = await pausas.pausar(b.instancia, req.params.jid, {
+        minutos: P.AUTO_MINUTOS, por: req.usuario.nombre, soloAlargar: true,
+      }).catch((e) => { req.log.warn(e, 'pausa automática'); return null; });
       return { ok: true, pausa };
     } catch (e) { return falla(rep, 502, e.message); }
   });
@@ -240,31 +241,15 @@ function construir({ db = abrir(), evolution = evo.cliente(), logger = true } = 
     if (!jidValido(req.params.jid)) return falla(rep, 400, 'Chat inválido');
     const minutos = Number(req.body?.minutos);
     if (!P.OPCIONES.includes(minutos)) return falla(rep, 400, 'Elegí por cuánto tiempo pausar');
-    return { pausa: P.pausar(db, b.instancia, req.params.jid, { minutos, por: req.usuario.nombre }) };
+    try { return { pausa: await pausas.pausar(b.instancia, req.params.jid, { minutos, por: req.usuario.nombre }) }; }
+    catch (e) { req.log.error(e, 'pausar'); return falla(rep, 502, 'No pude guardar la pausa (base de datos de los bots)'); }
   });
 
   app.delete('/api/bots/:id/chats/:jid/pausa', async (req, rep) => {
     const b = botVisible(req, rep); if (!b) return rep;
     if (!jidValido(req.params.jid)) return falla(rep, 400, 'Chat inválido');
-    P.reanudar(db, b.instancia, req.params.jid);
-    return { ok: true };
-  });
-
-  // ---------- Consulta interna para n8n ----------
-  // Solo desde adentro de la red de Docker (sin pasar por el proxy) y con el token de INTERNO_TOKEN.
-  const tokenInterno = process.env.INTERNO_TOKEN || '';
-  const tokenOk = (t) => {
-    if (tokenInterno.length < 16 || typeof t !== 'string') return false;
-    const a = Buffer.from(t); const z = Buffer.from(tokenInterno);
-    return a.length === z.length && crypto.timingSafeEqual(a, z);
-  };
-  app.get('/interno/pausa', async (req, rep) => {
-    if (req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || !tokenOk(req.headers['x-token'])) return falla(rep, 403, 'No permitido');
-    const instancia = String(req.query.instancia || '');
-    const jid = String(req.query.jid || '');
-    if (!instancia || !jid) return falla(rep, 400, 'Faltan instancia o jid');
-    const p = P.activa(db, instancia, jid);
-    return { pausado: Boolean(p), hasta: p?.hasta || null };
+    try { await pausas.reanudar(b.instancia, req.params.jid); return { ok: true }; }
+    catch (e) { req.log.error(e, 'reanudar'); return falla(rep, 502, 'No pude reanudar el bot (base de datos de los bots)'); }
   });
 
   // ---------- Dashboard ----------
@@ -284,7 +269,8 @@ function construir({ db = abrir(), evolution = evo.cliente(), logger = true } = 
     }));
   });
 
-  app.get('/salud', async () => ({ ok: true }));
+  app.get('/salud', async () => ({ ok: true, pausas: pausas.origen }));
+  app.addHook('onClose', async () => { await pausas.cerrar(); });
   return app;
 }
 

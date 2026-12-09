@@ -48,15 +48,13 @@ Los datos quedan en el volumen `crm_datos` (SQLite). Backup:
 
 Desde **Charlas** se puede pausar el bot en una charla (30 min, 2 h, 8 h, 24 h o hasta reanudarlo).
 Cuando alguien contesta desde el panel, el bot se pausa solo en esa charla durante `PAUSA_AUTO_MINUTOS`
-(no acorta una pausa más larga que ya exista).
+(12 h por defecto; no acorta una pausa más larga que ya exista).
 
-El workflow de n8n consulta antes de contestar:
+Las pausas viven en la tabla `bot_pausas (instancia, telefono, hasta, por)` del Postgres de los bots
+(`PAUSAS_PG_URL`). Es la misma tabla que usan los workflows de n8n:
 
-```
-GET http://crm-bots:3000/interno/pausa?instancia=<instancia>&jid=<remoteJid>
-X-Token: <INTERNO_TOKEN>
-→ { "pausado": true|false, "hasta": "YYYY-MM-DD HH:MM:SS" (UTC) | null }
-```
+- antes de contestar: `SELECT EXISTS (SELECT 1 FROM bot_pausas WHERE instancia = $1 AND telefono = $2 AND hasta > now())`
+- el router de Mateo pausa 12 h cuando el dueño responde desde el celular.
 
-Solo responde desde adentro de la red de Docker (rechaza pedidos que vienen por el proxy).
-Si el CRM no responde, el nodo de n8n tiene que seguir de largo para que el bot no se quede mudo.
+`telefono` son solo los dígitos (con `@lid` se usa el número real de `remoteJidAlt`). Una pausa
+"hasta reanudar" se guarda con `hasta = 'infinity'`.
