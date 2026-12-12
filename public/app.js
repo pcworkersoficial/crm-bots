@@ -31,6 +31,78 @@
     pedidoInstalar = null;
     if (botonInstalar) botonInstalar.hidden = true;
   });
+  // Avisos push: solo donde el navegador los soporta (en iPhone, con la app ya agregada a la pantalla de inicio).
+  var botonAvisos = null, suscripcion = null;
+  var pushPosible = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  function b64aBytes(b64) {
+    var s = (b64 + '='.repeat((4 - b64.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function pintarAvisos() {
+    if (!botonAvisos) return;
+    botonAvisos.hidden = !pushPosible;
+    botonAvisos.textContent = suscripcion ? 'Avisos: sí' : 'Activar avisos';
+    botonAvisos.title = suscripcion ? 'Este aparato recibe avisos. Tocá para apagarlos.' : 'Recibí un aviso cuando entra una charla nueva o el bot deriva una gestión';
+  }
+  function crearBotonAvisos() {
+    botonAvisos = document.createElement('button');
+    botonAvisos.className = 'btn sec avisos';
+    botonAvisos.addEventListener('click', alternarAvisos);
+    pintarAvisos();
+    return botonAvisos;
+  }
+  function alternarAvisos() {
+    if (!pushPosible) return;
+    botonAvisos.disabled = true;
+    var listo = function () { botonAvisos.disabled = false; pintarAvisos(); };
+    navigator.serviceWorker.ready.then(function (reg) {
+      if (suscripcion) {
+        if (!window.confirm('¿Apagar los avisos en este aparato?')) return;
+        var ep = suscripcion.endpoint;
+        return suscripcion.unsubscribe().then(function () {
+          suscripcion = null;
+          return api('POST', '/api/push/desuscribir', { endpoint: ep });
+        });
+      }
+      return Notification.requestPermission().then(function (perm) {
+        if (perm !== 'granted') {
+          window.alert('El navegador tiene los avisos bloqueados para este panel. Habilitalos en los permisos del sitio y probá de nuevo.');
+          return;
+        }
+        return api('GET', '/api/push/clave').then(function (r) {
+          return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64aBytes(r.clave) });
+        }).then(function (sub) {
+          suscripcion = sub;
+          return api('POST', '/api/push/suscribir', { suscripcion: sub.toJSON(), aparato: navigator.userAgent });
+        });
+      });
+    }).catch(function (x) { window.alert('No pude cambiar los avisos: ' + (x && x.message || x)); }).then(listo, listo);
+  }
+  // Si este aparato ya tenía avisos, se lo recuerda al servidor sin mandar el aviso de bienvenida.
+  function revisarAvisos() {
+    if (!pushPosible || !yo) return;
+    navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) {
+      suscripcion = sub; pintarAvisos();
+      if (sub) api('POST', '/api/push/suscribir', { suscripcion: sub.toJSON(), aparato: navigator.userAgent, silencioso: true }).catch(function () {});
+    }).catch(function () {});
+  }
+
+  // Al abrir el panel desde un aviso: ?charla=<bot>:<jid> abre esa charla, ?gestion=<número> la busca en Gestiones.
+  var gestionBuscada = null;
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var ch = q.get('charla'), ge = q.get('gestion');
+    if (ch && /^\d+:[0-9]{6,20}@(s\.whatsapp\.net|lid)$/.test(ch)) {
+      var i = ch.indexOf(':');
+      vista = 'bandeja'; abrirLuego = { bot: Number(ch.slice(0, i)), jid: ch.slice(i + 1) };
+    } else if (ge && /^[A-Za-z0-9-]{1,30}$/.test(ge)) {
+      vista = 'gestiones'; gestionBuscada = ge;
+    }
+    if (ch || ge) history.replaceState(null, '', '/');
+  })();
+
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', function () {
       navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () { /* sin service worker el panel anda igual */ });
@@ -136,6 +208,7 @@
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         crearBotonInstalar(),
+        crearBotonAvisos(),
         h('button', { class: 'btn sec', text: 'Contraseña', on: { click: function () { vista = 'clave'; pintar(); } } }),
         h('button', { class: 'btn sec', text: 'Salir', on: { click: salir } }),
       ]),
@@ -546,6 +619,7 @@
     var selDias = h('select', { 'aria-label': 'Período' }, [7, 30, 90].map(function (d) { return h('option', { value: d, text: 'Últimos ' + d + ' días' }); }));
     selDias.value = '30';
     var buscar = h('input', { type: 'search', placeholder: 'Buscar número, nombre o texto' });
+    if (gestionBuscada) { buscar.value = gestionBuscada; selEstado.value = ''; gestionBuscada = null; }
     var lista = h('div', { class: 'gestiones' }, [h('p', { class: 'cargando', text: 'Cargando…' })]);
     cont.appendChild(h('h2', { text: 'Gestiones' }));
     cont.appendChild(h('p', { class: 'nota', text: 'Las consultas que los bots pasaron a una persona. Las pendientes se ven siempre; las resueltas, las del período elegido.' }));
@@ -909,7 +983,7 @@
   }
 
   function cargarYo() {
-    return api('GET', '/api/yo').then(function (u) { yo = u; pintar(); }).catch(function () { yo = null; pintar(); });
+    return api('GET', '/api/yo').then(function (u) { yo = u; pintar(); revisarAvisos(); }).catch(function () { yo = null; pintar(); });
   }
   cargarYo();
 })();

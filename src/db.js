@@ -69,6 +69,17 @@ const MIGRACIONES = [
    );`,
   // Clave de cada bot de la fábrica para charlar con él desde el panel (rama "Prueba panel" del workflow).
   `ALTER TABLE bots ADD COLUMN clave_prueba TEXT;`,
+  // Avisos push del panel instalado como app: claves VAPID (ajustes) y los aparatos que los activaron.
+  `CREATE TABLE ajustes (clave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+   CREATE TABLE push_suscripciones (
+     id INTEGER PRIMARY KEY,
+     usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+     endpoint TEXT NOT NULL UNIQUE,
+     p256dh TEXT NOT NULL,
+     auth TEXT NOT NULL,
+     aparato TEXT,
+     creada TEXT NOT NULL DEFAULT (datetime('now'))
+   );`,
 ];
 
 function migrar(db) {

@@ -13,12 +13,17 @@ const D = require('./datosbots');
 const PL = require('./plantillas');
 const G = require('./gestiones');
 const alertas = require('./alertas');
+const PU = require('./push');
+const AV = require('./avisos');
 
-function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos, fetchFn = fetch } = {}) {
+function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos, fetchFn = fetch, webpush } = {}) {
   pausas = pausas || P.crear({ db });
   // Respuestas y gestiones que guardan los bots en su Postgres (null = no configurado).
   datos = datos === undefined ? D.crear() : datos;
   const app = Fastify({ logger, trustProxy: true, bodyLimit: 256 * 1024 });
+  const push = PU.crear({ db, webpush, log: (e, m) => app.log.warn(e, m) });
+  const avisos = AV.crear({ db, evolution, pausas, datos, push, log: (e, m) => app.log.warn(e, m) });
+  app.decorate('avisos', avisos);
   const cookieSegura = process.env.COOKIE_SECURE !== 'false';
 
   app.register(require('@fastify/cookie'));
@@ -240,6 +245,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     const texto = String(req.body?.texto || '').trim();
     if (!texto || texto.length > 4000) return falla(rep, 400, 'Escribí un mensaje (hasta 4000 caracteres)');
     try {
+      avisos.notarEnvioPanel(b.instancia, req.params.jid);
       await evolution.enviarTexto(b.instancia, req.params.jid.split('@')[0], texto);
       // Si contesta una persona, el bot se calla un rato en esa charla para no pisarla.
       const pausa = await pausas.pausar(b.instancia, req.params.jid, {
@@ -494,13 +500,27 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   });
 
   app.get('/salud', async () => ({ ok: true, pausas: pausas.origen }));
-  app.addHook('onClose', async () => { await pausas.cerrar(); if (datos) await datos.cerrar(); });
+  // ---------- Avisos push (app instalada) ----------
+  app.get('/api/push/clave', async (req) => ({ clave: push.clavePublica, activos: push.cantidad(req.usuario.id) }));
+  app.post('/api/push/suscribir', async (req, rep) => {
+    if (!push.suscribir(req.usuario.id, req.body?.suscripcion, req.body?.aparato)) return falla(rep, 400, 'Suscripción inválida');
+    if (req.body?.silencioso !== true) await push.avisarUsuario(req.usuario.id, { titulo: 'Avisos activados', cuerpo: 'Te aviso cuando entre una charla nueva o el bot derive una gestión.', url: '/', tag: 'avisos-activados' });
+    return { ok: true };
+  });
+  app.post('/api/push/desuscribir', async (req) => ({ ok: push.desuscribir(req.usuario.id, req.body?.endpoint) }));
+  app.post('/api/push/probar', async (req, rep) => {
+    const n = await push.avisarUsuario(req.usuario.id, { titulo: 'Aviso de prueba', cuerpo: 'Si ves esto, los avisos andan.', url: '/', tag: 'avisos-prueba' });
+    if (!n) return falla(rep, 409, 'No hay aparatos con avisos activados');
+    return { ok: true, enviados: n };
+  });
+
+  app.addHook('onClose', async () => { avisos.parar(); await pausas.cerrar(); if (datos) await datos.cerrar(); });
   return app;
 }
 
 if (require.main === module) {
   const app = construir();
-  app.listen({ host: '0.0.0.0', port: Number(process.env.PORT) || 3000 }).catch((e) => {
+  app.listen({ host: '0.0.0.0', port: Number(process.env.PORT) || 3000 }).then(() => app.avisos.iniciar()).catch((e) => {
     app.log.error(e);
     process.exit(1);
   });
