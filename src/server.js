@@ -28,7 +28,11 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     rep.header('X-Content-Type-Options', 'nosniff');
     rep.header('X-Frame-Options', 'DENY');
     rep.header('Referrer-Policy', 'same-origin');
-    rep.header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'");
+    rep.header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'");
+    // App instalable (PWA): el service worker y el manifiesto se revisan siempre, así los cambios llegan solos.
+    const ruta = req.url.split('?')[0];
+    if (ruta === '/sw.js' || ruta === '/manifest.webmanifest') rep.header('Cache-Control', 'no-cache');
+    if (ruta === '/manifest.webmanifest') rep.header('Content-Type', 'application/manifest+json; charset=utf-8');
   });
 
   // Cualquier pedido que cambia algo tiene que traer el encabezado X-CRM (otro sitio no puede mandarlo sin permiso).

@@ -6,6 +6,36 @@
   var vista = 'resumen';
   var abrirLuego = null; // {bot, jid}: charla a abrir al entrar a la bandeja
   var timer = null;
+  var pedidoInstalar = null; // evento de Chrome/Edge para instalar el panel como app
+
+  // Botón "Instalar app": solo aparece cuando el navegador lo permite y todavía no está instalada.
+  var botonInstalar = null;
+  function crearBotonInstalar() {
+    botonInstalar = document.createElement('button');
+    botonInstalar.className = 'btn sec instalar';
+    botonInstalar.textContent = 'Instalar app';
+    botonInstalar.hidden = !pedidoInstalar;
+    botonInstalar.addEventListener('click', function () {
+      if (!pedidoInstalar) return;
+      var p = pedidoInstalar; pedidoInstalar = null; botonInstalar.hidden = true;
+      p.prompt();
+    });
+    return botonInstalar;
+  }
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault();
+    pedidoInstalar = e;
+    if (botonInstalar) botonInstalar.hidden = false;
+  });
+  window.addEventListener('appinstalled', function () {
+    pedidoInstalar = null;
+    if (botonInstalar) botonInstalar.hidden = true;
+  });
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () { /* sin service worker el panel anda igual */ });
+    });
+  }
 
   // ---------- utilidades ----------
   function h(tag, attrs, hijos) {
@@ -105,6 +135,7 @@
       h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
+        crearBotonInstalar(),
         h('button', { class: 'btn sec', text: 'Contraseña', on: { click: function () { vista = 'clave'; pintar(); } } }),
         h('button', { class: 'btn sec', text: 'Salir', on: { click: salir } }),
       ]),
