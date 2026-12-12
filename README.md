@@ -20,8 +20,7 @@ Si el CRM se cae, los bots siguen andando.
 - Contraseñas con scrypt, sesiones con cookie `httpOnly`, freno a la fuerza bruta,
   encabezado `X-CRM` obligatorio para cualquier cambio y CSP estricta.
 
-Próximo: pausar el bot por charla, fábrica de bots (formulario → QR → bot andando),
-etiquetas, notas, embudo y métricas.
+- Resumen (dashboard) de 7 o 30 días, gestiones y alertas: ver más abajo.
 
 ## Desarrollo
 
@@ -72,3 +71,23 @@ El bot nace en **modo prueba**: solo le contesta al número de prueba. *Pasar a 
 Si algo falla al crear, se deshace lo que se llegó a crear.
 
 Necesita en el `.env`: `N8N_API_KEY` (con `cargar-n8n-key.sh`), `N8N_CRED_POSTGRES_ID` y `N8N_CRED_GEMINI_ID`.
+
+## Dashboard (Resumen) y gestiones
+
+**Resumen** muestra, para 7 o 30 días:
+
+- Lo de Evolution: si el WhatsApp está conectado, charlas, mensajes, hora pico y quién espera respuesta.
+- Lo que registran los bots en su Postgres (solo lectura): respuestas del bot (`bot_log`), gestiones
+  (`bot_gestiones`, HL-1001, PCW-1001...), gestiones por área, pendientes y demoradas (más de 24 h),
+  y cuántas charlas se resolvieron sin pasar a una persona (charlas del bot sin gestión).
+- Una frase en criollo con lo que hizo el bot, pensada para mostrársela al cliente, y el botón
+  *Imprimir o guardar PDF* que arma una versión limpia para mandar.
+- Solo para el administrador general: *Para mirar* (bots desconectados, gestiones demoradas y
+  workflows de n8n que fallaron en las últimas 24 h; esto último necesita `N8N_API_KEY`).
+
+**Gestiones** lista las consultas que los bots pasaron a una persona, con buscador y filtros, y deja
+marcarlas como *abierta*, *en curso* o *resuelta*. El estado se guarda en el SQLite del CRM
+(`gestion_estados`): el CRM nunca escribe en `bot_log` ni en `bot_gestiones`.
+
+La base de los bots se toma de `BOTS_PG_URL` o, si no está, de `PAUSAS_PG_URL` (es la misma).
+Cada cliente ve solo los bots de su empresa.

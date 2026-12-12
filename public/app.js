@@ -52,7 +52,7 @@
     app.appendChild(barra());
     var main = h('main');
     app.appendChild(main);
-    if (vista === 'admin') admin(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else resumen(main);
+    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else resumen(main);
   }
 
   function login() {
@@ -102,7 +102,7 @@
     var esAdmin = yo.rol === 'superadmin' || yo.rol === 'admin';
     return h('header', { class: 'top' }, [
       h('b', { text: 'CRM' }),
-      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), esAdmin ? tab('admin', 'Administrar') : null]),
+      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         h('button', { class: 'btn sec', text: 'Contraseña', on: { click: function () { vista = 'clave'; pintar(); } } }),
@@ -235,8 +235,12 @@
       if (pedido) {
         api('GET', '/api/bots/' + sel.value + '/chats').then(function (l) {
           chats = l; pintarLista();
-          var c = l.filter(function (x) { return x.jid === pedido.jid; })[0];
+          var ult = function (v) { return String(v || '').replace(/\D/g, '').slice(-10); };
+          var buscado = ult(pedido.jid.split('@')[0]);
+          var c = l.filter(function (x) { return x.jid === pedido.jid; })[0] ||
+            l.filter(function (x) { return buscado && (ult(x.numero) === buscado || ult(x.numeroReal) === buscado); })[0];
           if (c) abrir(c);
+          else { conv.textContent = ''; conv.appendChild(h('div', { class: 'vacio', text: 'No encontré esa charla en este bot (puede ser vieja o de otro número).' })); }
         });
       }
       timer = setInterval(function () { cargarChats(); if (actual && actual._recargar) actual._recargar(); }, 10000);
@@ -264,6 +268,7 @@
         g.appendChild(r);
       });
       var f = d.fecha.split('-');
+      if (n > 10 && i % 5 !== 0 && i !== n - 1) return;
       g.appendChild(s('text', { x: x + ancho / 2, y: H - 8, 'text-anchor': 'middle', class: 'eje' }, [f[2] + '/' + f[1]]));
     });
     return g;
@@ -285,29 +290,97 @@
     var m = Math.round((Date.now() / 1000 - ts) / 60);
     if (m < 60) return 'hace ' + m + ' min';
     var hs = Math.round(m / 60);
-    return hs < 24 ? 'hace ' + hs + ' h' : 'hace ' + Math.round(hs / 24) + ' días';
+    var d = Math.round(hs / 24);
+    return hs < 24 ? 'hace ' + hs + ' h' : 'hace ' + d + (d === 1 ? ' día' : ' días');
   }
+  // ---------- Gestiones (consultas que el bot pasó a una persona) ----------
+  var AREAS = { ventas: 'Ventas', iso: 'Anestésicos', tecnico: 'Servicio técnico', general: 'General', urgente: 'Urgente' };
+  var ESTADOS = [['abierta', 'Abierta'], ['en_curso', 'En curso'], ['resuelta', 'Resuelta']];
+  function nombreArea(a) { return AREAS[a] || (a ? a.charAt(0).toUpperCase() + a.slice(1) : 'General'); }
+  function haceIso(iso) { return iso ? hace(Math.floor(Date.parse(iso) / 1000)) : ''; }
+  function fechaCorta(iso) {
+    if (!iso) return '';
+    return new Date(iso).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  }
+  function selectorEstado(g, alCambiar) {
+    var sel = h('select', { class: 'estado-gestion', 'aria-label': 'Estado de ' + g.numero },
+      ESTADOS.map(function (e) { return h('option', { value: e[0], text: e[1] }); }));
+    sel.value = g.estado || 'abierta';
+    sel.className = 'estado-gestion ' + sel.value;
+    sel.addEventListener('change', function () {
+      var anterior = g.estado; sel.disabled = true;
+      api('PATCH', '/api/gestiones/' + encodeURIComponent(g.numero), { estado: sel.value }).then(function () {
+        g.estado = sel.value; sel.className = 'estado-gestion ' + sel.value;
+        if (alCambiar) alCambiar(g);
+      }).catch(function (x) { sel.value = anterior; alert(x.message); })
+        .finally(function () { sel.disabled = false; });
+    });
+    return sel;
+  }
+  function abrirCharla(botId, telefono) {
+    if (!telefono) return null;
+    return h('button', { class: 'btn sec chico', text: 'Ver charla', on: { click: function () {
+      abrirLuego = { bot: botId, jid: telefono + '@s.whatsapp.net' }; vista = 'bandeja'; pintar();
+    } } });
+  }
+  function filaGestion(g, botId, alCambiar) {
+    var demorada = g.estado !== 'resuelta' && g.creado && (Date.now() - Date.parse(g.creado)) > 24 * 3600e3;
+    return h('div', { class: 'gestion' }, [
+      h('div', { class: 'g-cab' }, [
+        h('b', { text: g.numero }),
+        h('span', { class: 'tag', text: nombreArea(g.area) }),
+        g.nombre ? h('span', { text: g.nombre }) : null,
+        h('small', { class: demorada ? 'nota alerta' : 'nota', text: (demorada ? 'Demorada · ' : '') + haceIso(g.creado) }),
+      ]),
+      g.resumen ? h('p', { text: g.resumen }) : null,
+      h('div', { class: 'g-acc' }, [selectorEstado(g, alCambiar), abrirCharla(botId, g.telefono)]),
+    ]);
+  }
+
+  // ---------- Resumen (dashboard) ----------
+  var periodoResumen = 7;
   function resumen(main) {
     var cont = h('div', { class: 'admin resumen' });
     main.appendChild(cont);
+    var alertasCaja = h('div');
     var cuerpo = h('div', {}, [h('p', { class: 'cargando', text: 'Calculando…' })]);
     var btn = h('button', { class: 'btn sec', text: 'Actualizar' });
-    cont.appendChild(h('div', { class: 'res-cab' }, [h('h2', { text: 'Resumen de los últimos 7 días' }), btn]));
+    var imprimir = h('button', { class: 'btn sec', text: 'Imprimir o guardar PDF', on: { click: function () { window.print(); } } });
+    var titulo = h('h2');
+    var selPeriodo = h('div', { class: 'segmentos', role: 'group', 'aria-label': 'Período' }, [7, 30].map(function (d) {
+      return h('button', { 'data-dias': d, class: d === periodoResumen ? 'on' : '', text: d + ' días', on: { click: function () {
+        periodoResumen = d;
+        Array.prototype.forEach.call(selPeriodo.children, function (b) { b.className = Number(b.getAttribute('data-dias')) === d ? 'on' : ''; });
+        cargar(false);
+      } } });
+    }));
+    cont.appendChild(h('div', { class: 'res-cab' }, [titulo, h('div', { class: 'res-acc' }, [selPeriodo, btn, imprimir])]));
+    cont.appendChild(h('p', { class: 'solo-impresion', text: (yo.empresa || 'PC Workers') + ' · resumen generado el ' + new Date().toLocaleDateString('es-AR') }));
+    cont.appendChild(alertasCaja);
     cont.appendChild(cuerpo);
+
     function cargar(forzar) {
       btn.disabled = true;
-      api('GET', '/api/resumen' + (forzar ? '?recargar=1' : '')).then(function (lista) {
+      titulo.textContent = 'Resumen de los últimos ' + periodoResumen + ' días';
+      api('GET', '/api/resumen?dias=' + periodoResumen + (forzar ? '&recargar=1' : '')).then(function (lista) {
         cuerpo.textContent = '';
+        if (yo.rol === 'superadmin') pintarAlertas(lista);
         if (!lista.length) {
           cuerpo.appendChild(h('div', { class: 'vacio', text: yo.rol === 'superadmin' ? 'Cargá tus bots en Administrar para ver el resumen.' : 'Tu empresa todavía no tiene bots.' }));
           return;
         }
         if (lista.length > 1) {
-          var tot = { hoy: 0, sem: 0, pend: 0, caidos: 0 };
-          lista.forEach(function (b) { if (b.error) return; tot.hoy += b.charlasHoy; tot.sem += b.charlasSemana; tot.pend += b.sinResponder.length; if (b.estado !== 'open') tot.caidos++; });
+          var tot = { hoy: 0, sem: 0, pend: 0, caidos: 0, resp: 0, gest: 0, hayAt: false };
+          lista.forEach(function (b) {
+            if (!b.error) { tot.hoy += b.charlasHoy; tot.sem += b.charlasSemana; tot.pend += b.sinResponder.length; if (b.estado !== 'open') tot.caidos++; }
+            else tot.caidos++;
+            if (b.atencion && !b.atencion.error) { tot.hayAt = true; tot.resp += b.atencion.respuestasBot || 0; tot.gest += b.atencion.pendientes; }
+          });
           cuerpo.appendChild(h('div', { class: 'kpis' }, [
-            kpi('Bots', String(lista.length), tot.caidos ? tot.caidos + ' desconectado' + (tot.caidos > 1 ? 's' : '') : 'todos conectados', tot.caidos ? 'mal' : 'bien'),
-            kpi('Charlas hoy', String(tot.hoy)), kpi('Charlas en 7 días', String(tot.sem)),
+            kpi('Bots', String(lista.length), tot.caidos ? tot.caidos + ' con problemas' : 'todos conectados', tot.caidos ? 'mal' : 'bien'),
+            kpi('Charlas hoy', String(tot.hoy)), kpi('Charlas en ' + periodoResumen + ' días', String(tot.sem)),
+            tot.hayAt ? kpi('Respuestas de los bots', String(tot.resp)) : null,
+            tot.hayAt ? kpi('Gestiones pendientes', String(tot.gest), tot.gest ? 'para atender' : 'al día', tot.gest ? 'alerta' : 'bien') : null,
             kpi('Esperando respuesta', String(tot.pend), tot.pend ? 'hace más de 15 min' : 'al día', tot.pend ? 'alerta' : 'bien'),
           ]));
         }
@@ -315,9 +388,89 @@
       }).catch(function (x) { cuerpo.textContent = ''; cuerpo.appendChild(h('p', { class: 'error', text: x.message })); })
         .finally(function () { btn.disabled = false; });
     }
+
+    // Solo para el administrador general: lo que hay que mirar ya.
+    function pintarAlertas(lista) {
+      var items = [];
+      lista.forEach(function (b) {
+        if (b.error) items.push({ tono: 'mal', texto: b.nombre + ': no pude leer Evolution (' + b.error + ')' });
+        else if (b.estado !== 'open') items.push({ tono: 'mal', texto: b.nombre + ' (' + b.empresa + '): WhatsApp desconectado' });
+        if (b.atencion && b.atencion.demoradas) items.push({ tono: 'alerta', texto: b.nombre + ': ' + b.atencion.demoradas + (b.atencion.demoradas > 1 ? ' gestiones' : ' gestión') + ' sin resolver hace más de 24 h' });
+      });
+      alertasCaja.textContent = '';
+      var caja = h('section', { class: 'alertas' }, [h('h4', { text: 'Para mirar' })]);
+      alertasCaja.appendChild(caja);
+      function dibujar(extra) {
+        Array.prototype.slice.call(caja.querySelectorAll('.alerta-item, .nota')).forEach(function (n) { n.remove(); });
+        var todos = items.concat(extra || []);
+        if (!todos.length) caja.appendChild(h('p', { class: 'nota bien', text: 'Todo en orden: bots conectados, sin fallas en n8n y sin gestiones demoradas.' }));
+        todos.forEach(function (i) { caja.appendChild(h('div', { class: 'alerta-item ' + i.tono, text: i.texto })); });
+      }
+      dibujar();
+      api('GET', '/api/alertas').then(function (r) {
+        var n = r.n8n || {}, extra = [];
+        if (n.sinConfigurar) extra.push({ tono: 'suave', texto: 'Para ver las fallas de n8n falta cargar la API key de n8n en el panel.' });
+        else if (n.error) extra.push({ tono: 'alerta', texto: 'No pude consultar n8n: ' + n.error });
+        else (n.workflows || []).forEach(function (w) {
+          extra.push({ tono: 'mal', texto: 'n8n · ' + w.nombre + ': ' + w.cantidad + ' falla' + (w.cantidad > 1 ? 's' : '') + ' en 24 h (la última ' + haceIso(w.ultima) + ')' });
+        });
+        dibujar(extra);
+      }).catch(function () {});
+    }
+
     function kpi(titulo, valor, nota, tono) {
       return h('div', { class: 'kpi' }, [h('small', { text: titulo }), h('b', { text: valor }), nota ? h('span', { class: 'nota ' + (tono || ''), text: nota }) : null]);
     }
+
+    // Lo que hizo el bot contado en criollo, para que el cliente lo entienda de un vistazo.
+    function frase(b, at) {
+      var partes = ['En los últimos ' + b.periodo + ' días, ' + b.nombre];
+      if (at.respuestasBot != null) partes.push(' respondió ' + at.respuestasBot + ' mensaje' + (at.respuestasBot === 1 ? '' : 's') + ' en ' + at.charlasBot + ' charla' + (at.charlasBot === 1 ? '' : 's'));
+      else partes.push(' atendió ' + b.charlasSemana + ' charla' + (b.charlasSemana === 1 ? '' : 's'));
+      partes.push(at.gestionesPeriodo
+        ? ' y pasó ' + at.gestionesPeriodo + ' consulta' + (at.gestionesPeriodo === 1 ? '' : 's') + ' a una persona con número de gestión.'
+        : ' y no tuvo que pasar ninguna consulta a una persona.');
+      if (at.resolvioSolo != null) partes.push(' Cerca del ' + at.resolvioSolo + '% de las charlas se resolvieron sin pasar a una persona.');
+      return partes.join('');
+    }
+
+    function bloqueAtencion(b) {
+      var at = b.atencion;
+      if (!at) return null;
+      if (at.error) return h('p', { class: 'nota alerta', text: at.error });
+      var cajas = h('div', {});
+      cajas.appendChild(h('p', { class: 'frase', text: frase(b, at) }));
+      cajas.appendChild(h('div', { class: 'kpis' }, [
+        at.respuestasBot != null ? kpi('Respuestas del bot', String(at.respuestasBot), 'en ' + at.charlasBot + ' charlas') : null,
+        at.resolvioSolo != null ? kpi('Resueltas por el bot', at.resolvioSolo + '%', 'de las charlas', at.resolvioSolo >= 70 ? 'bien' : '') : null,
+        kpi('Gestiones', String(at.gestionesPeriodo), at.resueltasPeriodo + ' resueltas'),
+        kpi('Pendientes', String(at.pendientes), at.demoradas ? at.demoradas + ' con más de 24 h' : 'al día', at.demoradas ? 'alerta' : 'bien'),
+      ]));
+      var areas = Object.keys(at.porArea);
+      var fila = h('div', { class: 'graficos' });
+      if (areas.length) {
+        var max = Math.max.apply(null, areas.map(function (a) { return at.porArea[a]; }));
+        fila.appendChild(h('div', { class: 'gbox' }, [h('h4', { text: 'Gestiones por área' })].concat(areas.sort(function (a, c) { return at.porArea[c] - at.porArea[a]; }).map(function (a) {
+          return h('div', { class: 'barra-h' }, [
+            h('span', { text: nombreArea(a) }),
+            h('i', {}, [h('em', { 'data-pct': Math.round(at.porArea[a] / max * 100) })]),
+            h('b', { text: String(at.porArea[a]) }),
+          ]);
+        }))));
+      }
+      var pend = h('div', { class: 'gbox' }, [h('h4', { text: 'Gestiones pendientes (' + at.pendientes + ')' })]);
+      if (!at.ultimasPendientes.length) pend.appendChild(h('p', { class: 'nota bien', text: 'No hay gestiones pendientes.' }));
+      at.ultimasPendientes.forEach(function (g) { pend.appendChild(filaGestion(g, b.id, function () { cargar(true); })); });
+      if (at.pendientes > at.ultimasPendientes.length) {
+        pend.appendChild(h('button', { class: 'btn sec chico', text: 'Ver todas', on: { click: function () { vista = 'gestiones'; pintar(); } } }));
+      }
+      fila.appendChild(pend);
+      cajas.appendChild(fila);
+      // Ancho de las barras sin estilos en línea (la CSP los bloquea).
+      Array.prototype.forEach.call(cajas.querySelectorAll('em[data-pct]'), function (em) { em.className = 'p' + Math.max(5, Math.round(Number(em.getAttribute('data-pct')) / 5) * 5); });
+      return cajas;
+    }
+
     function tarjetaBot(b) {
       var t = h('section', { class: 'bot' });
       var conectado = b.estado === 'open';
@@ -326,18 +479,19 @@
         b.error ? h('span', { class: 'nota mal', text: b.error })
           : h('span', { class: 'estado' + (conectado ? ' open' : '') }, [h('i'), conectado ? 'WhatsApp conectado' : 'WhatsApp desconectado (' + b.estado + ')']),
       ]));
-      if (b.error) return t;
+      if (b.error) { var soloAt = bloqueAtencion(b); if (soloAt) t.appendChild(soloAt); return t; }
+      t.appendChild(bloqueAtencion(b) || h('span'));
       t.appendChild(h('div', { class: 'kpis' }, [
         kpi('Charlas hoy', String(b.charlasHoy)),
-        kpi('Charlas en 7 días', String(b.charlasSemana)),
-        kpi('Mensajes recibidos', String(b.mensajes.entrantes), b.mensajes.salientes + ' respuestas enviadas'),
+        kpi('Charlas en ' + b.periodo + ' días', String(b.charlasSemana)),
+        kpi('Mensajes recibidos', String(b.mensajes.entrantes), b.mensajes.salientes + ' enviados'),
         kpi('Hora pico', b.picoHora == null ? '—' : b.picoHora + ' h', 'cuando más escriben'),
       ]));
       t.appendChild(h('div', { class: 'graficos' }, [
         h('div', { class: 'gbox' }, [h('h4', {}, ['Mensajes por día ', h('span', { class: 'ley ent', text: 'recibidos' }), h('span', { class: 'ley sal', text: 'enviados' })]), graficoDias(b.dias)]),
         h('div', { class: 'gbox' }, [h('h4', { text: 'A qué hora escriben' }), graficoHoras(b.horas)]),
       ]));
-      var pend = h('div', { class: 'gbox' }, [h('h4', { text: 'Esperando respuesta (' + b.sinResponder.length + ')' })]);
+      var pend = h('div', { class: 'gbox no-imprimir' }, [h('h4', { text: 'Esperando respuesta (' + b.sinResponder.length + ')' })]);
       if (!b.sinResponder.length) pend.appendChild(h('p', { class: 'nota bien', text: 'Nadie esperando. 👌' }));
       b.sinResponder.forEach(function (c) {
         pend.appendChild(h('button', { class: 'pend', on: { click: function () { abrirLuego = { bot: b.id, jid: c.jid }; vista = 'bandeja'; pintar(); } } }, [
@@ -350,6 +504,48 @@
     btn.addEventListener('click', function () { cargar(true); });
     cargar(false);
     timer = setInterval(function () { cargar(false); }, 60000);
+  }
+
+  // ---------- Pantalla de gestiones ----------
+  function gestiones(main) {
+    var cont = h('div', { class: 'admin' });
+    main.appendChild(cont);
+    var selEstado = h('select', { 'aria-label': 'Estado' }, [h('option', { value: '', text: 'Todas' })].concat(ESTADOS.map(function (e) { return h('option', { value: e[0], text: e[1] }); })));
+    selEstado.value = 'abierta';
+    var selDias = h('select', { 'aria-label': 'Período' }, [7, 30, 90].map(function (d) { return h('option', { value: d, text: 'Últimos ' + d + ' días' }); }));
+    selDias.value = '30';
+    var buscar = h('input', { type: 'search', placeholder: 'Buscar número, nombre o texto' });
+    var lista = h('div', { class: 'gestiones' }, [h('p', { class: 'cargando', text: 'Cargando…' })]);
+    cont.appendChild(h('h2', { text: 'Gestiones' }));
+    cont.appendChild(h('p', { class: 'nota', text: 'Las consultas que los bots pasaron a una persona. Las pendientes se ven siempre; las resueltas, las del período elegido.' }));
+    cont.appendChild(h('div', { class: 'form' }, [selEstado, selDias, buscar]));
+    cont.appendChild(lista);
+    var datos = [];
+    function dibujar() {
+      lista.textContent = '';
+      var q = buscar.value.trim().toLowerCase();
+      var vis = datos.filter(function (g) {
+        return !q || [g.numero, g.nombre, g.resumen, g.bot.nombre].join(' ').toLowerCase().indexOf(q) >= 0;
+      });
+      if (!vis.length) { lista.appendChild(h('div', { class: 'vacio', text: 'No hay gestiones con ese filtro.' })); return; }
+      vis.forEach(function (g) {
+        var f = filaGestion(g, g.bot.id, function () { if (selEstado.value && g.estado !== selEstado.value) cargar(); });
+        f.insertBefore(h('small', { class: 'nota', text: g.bot.nombre + (yo.rol === 'superadmin' ? ' · ' + g.bot.empresa : '') + ' · ' + fechaCorta(g.creado) }), f.firstChild);
+        lista.appendChild(f);
+      });
+    }
+    function cargar() {
+      api('GET', '/api/gestiones?dias=' + selDias.value + (selEstado.value ? '&estado=' + selEstado.value : '')).then(function (r) {
+        if (!r.configurado) { lista.textContent = ''; lista.appendChild(h('div', { class: 'vacio', text: 'Falta conectar la base de los bots para ver las gestiones.' })); return; }
+        datos = r.gestiones;
+        dibujar();
+        if (r.errores && r.errores.length) lista.insertBefore(h('p', { class: 'nota alerta', text: 'No pude leer las gestiones de: ' + r.errores.join(', ') }), lista.firstChild);
+      }).catch(function (x) { lista.textContent = ''; lista.appendChild(h('p', { class: 'error', text: x.message })); });
+    }
+    selEstado.addEventListener('change', cargar);
+    selDias.addEventListener('change', cargar);
+    buscar.addEventListener('input', dibujar);
+    cargar();
   }
 
   // ---------- Administrar ----------

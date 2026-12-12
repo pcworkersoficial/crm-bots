@@ -34,6 +34,9 @@ function cliente({ url = process.env.N8N_URL || 'http://bots-n8n-1:5678', apikey
     activar: (id) => llamar('POST', `/workflows/${enc(id)}/activate`),
     desactivar: (id) => llamar('POST', `/workflows/${enc(id)}/deactivate`),
     borrar: (id) => llamar('DELETE', `/workflows/${enc(id)}`),
+    // Dashboard: ejecuciones que fallaron y nombres de los workflows.
+    fallas: (limite = 100) => llamar('GET', `/executions?status=error&limit=${Number(limite) || 100}`),
+    workflows: () => llamar('GET', '/workflows?limit=250'),
   };
 }
 

@@ -131,3 +131,63 @@ pre.prompt{white-space:pre-wrap;background:var(--panel2);border:1px solid var(--
 .qr{text-align:center;margin:12px 0}
 .qr img{background:#fff;padding:8px;border-radius:8px}
 [hidden]{display:none!important}
+
+
+/* Dashboard: período, alertas, atención del bot y gestiones */
+.res-acc{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.segmentos{display:inline-flex;border:1px solid var(--borde);border-radius:10px;overflow:hidden}
+.segmentos button{background:none;border:0;padding:8px 12px;color:var(--suave);cursor:pointer}
+.segmentos button.on{background:var(--panel);color:var(--texto)}
+.btn.chico{padding:6px 10px;font-size:13px}
+.alertas{background:var(--panel);border:1px solid var(--borde);border-radius:14px;padding:12px 14px;margin:0 0 12px}
+.alertas h4{margin:0 0 8px;font-size:14px}
+.alerta-item{font-size:14px;padding:6px 0 6px 18px;position:relative;border-top:1px solid var(--borde)}
+.alerta-item::before{content:"";position:absolute;left:2px;top:13px;width:8px;height:8px;border-radius:50%;background:var(--suave)}
+.alerta-item.mal::before{background:var(--error)}.alerta-item.alerta::before{background:var(--alerta)}
+.alerta-item.suave{color:var(--suave)}
+.frase{font-size:16px;margin:12px 0 4px;line-height:1.5}
+.barra-h{display:grid;grid-template-columns:130px 1fr 36px;align-items:center;gap:8px;margin:6px 0;font-size:14px}
+.barra-h i{display:block;height:10px;background:var(--panel2);border-radius:99px;overflow:hidden}
+.barra-h em{display:block;height:100%;background:var(--acento);border-radius:99px;width:5%}
+.barra-h b{text-align:right}
+.barra-h em.p5{width:5%}
+.barra-h em.p10{width:10%}
+.barra-h em.p15{width:15%}
+.barra-h em.p20{width:20%}
+.barra-h em.p25{width:25%}
+.barra-h em.p30{width:30%}
+.barra-h em.p35{width:35%}
+.barra-h em.p40{width:40%}
+.barra-h em.p45{width:45%}
+.barra-h em.p50{width:50%}
+.barra-h em.p55{width:55%}
+.barra-h em.p60{width:60%}
+.barra-h em.p65{width:65%}
+.barra-h em.p70{width:70%}
+.barra-h em.p75{width:75%}
+.barra-h em.p80{width:80%}
+.barra-h em.p85{width:85%}
+.barra-h em.p90{width:90%}
+.barra-h em.p95{width:95%}
+.barra-h em.p100{width:100%}
+.gestion{border-top:1px solid var(--borde);padding:10px 2px}
+.gestion .g-cab{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.gestion p{margin:6px 0;color:var(--suave);font-size:14px}
+.gestion .g-acc{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px}
+.gestiones .gestion{background:var(--panel);border:1px solid var(--borde);border-radius:12px;padding:12px;margin:8px 0}
+select.estado-gestion{width:auto;padding:6px 10px;font-size:13px}
+select.estado-gestion.abierta{border-color:rgba(245,158,11,.6)}
+select.estado-gestion.en_curso{border-color:rgba(56,189,248,.6)}
+select.estado-gestion.resuelta{border-color:rgba(74,222,128,.6)}
+.solo-impresion{display:none}
+
+/* Impresión: el resumen del mes para mandarle al cliente */
+@media print{
+  :root{--fondo:#fff;--panel:#fff;--panel2:#fff;--borde:#ccc;--texto:#111;--suave:#555;--acento:#1d6fa5}
+  html,body,main{height:auto;background:#fff;color:#111}
+  .top,.res-acc,.alertas,.no-imprimir,.g-acc,.btn{display:none!important}
+  .admin{overflow:visible;height:auto;max-width:none;padding:0}
+  .solo-impresion{display:block;color:#555;margin:0 0 8px}
+  .bot{break-inside:avoid;border-color:#ccc}
+  .graf .sal{fill:#9aa9bf}
+}

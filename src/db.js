@@ -59,6 +59,14 @@ const MIGRACIONES = [
    ALTER TABLE bots ADD COLUMN datos TEXT;
    ALTER TABLE bots ADD COLUMN modo_prueba INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE bots ADD COLUMN numero_prueba TEXT;`,
+  // Estado de las gestiones que abren los bots (la gestión vive en bot_gestiones del Postgres de los bots;
+  // acá solo se guarda cómo va: abierta, en_curso o resuelta, y quién la tocó).
+  `CREATE TABLE gestion_estados (
+     numero TEXT PRIMARY KEY,
+     estado TEXT NOT NULL CHECK (estado IN ('abierta','en_curso','resuelta')),
+     por TEXT,
+     actualizado TEXT NOT NULL DEFAULT (datetime('now'))
+   );`,
 ];
 
 function migrar(db) {

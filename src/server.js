@@ -8,9 +8,14 @@ const metricas = require('./metricas');
 const P = require('./pausas');
 const F = require('./fabrica');
 const n8nApi = require('./n8n');
+const D = require('./datosbots');
+const G = require('./gestiones');
+const alertas = require('./alertas');
 
-function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas } = {}) {
+function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos } = {}) {
   pausas = pausas || P.crear({ db });
+  // Respuestas y gestiones que guardan los bots en su Postgres (null = no configurado).
+  datos = datos === undefined ? D.crear() : datos;
   const app = Fastify({ logger, trustProxy: true, bodyLimit: 256 * 1024 });
   const cookieSegura = process.env.COOKIE_SECURE !== 'false';
 
@@ -365,24 +370,89 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   });
 
   // ---------- Dashboard ----------
-  app.get('/api/resumen', async (req) => {
+  const periodo = (q) => (metricas.PERIODOS.includes(Number(q)) ? Number(q) : 7);
+  const botsVisibles = (usuario) => {
     const sql = 'SELECT b.*, e.nombre AS empresa FROM bots b JOIN empresas e ON e.id = b.empresa_id';
-    const bots = req.usuario.rol === 'superadmin'
+    return usuario.rol === 'superadmin'
       ? db.prepare(sql + ' WHERE e.activa = 1 ORDER BY e.nombre, b.nombre').all()
-      : db.prepare(sql + ' WHERE b.empresa_id = ? ORDER BY b.nombre').all(req.usuario.empresa_id);
+      : db.prepare(sql + ' WHERE b.empresa_id = ? ORDER BY b.nombre').all(usuario.empresa_id);
+  };
+
+  // Lo que el bot registró en su Postgres: respuestas y gestiones, ya con el estado del CRM.
+  async function atencionDe(b, dias, log) {
+    if (!datos) return null;
+    try {
+      const [respuestas, gestiones] = await Promise.all([
+        datos.respuestas(b.instancia, dias).catch((e) => { log.warn(e, 'bot_log'); return null; }),
+        datos.gestiones(b.instancia, null),
+      ]);
+      return G.resumir({ gestiones: G.conEstado(db, gestiones), respuestas, dias });
+    } catch (e) {
+      log.warn(e, 'datos de los bots');
+      return { error: 'No pude leer las gestiones de este bot' };
+    }
+  }
+
+  app.get('/api/resumen', async (req) => {
+    const dias = periodo(req.query.dias);
     const forzar = req.query.recargar === '1';
-    return Promise.all(bots.map(async (b) => {
-      try {
-        const r = await metricas.resumen(evolution, b.instancia, { minutos: forzar ? 0 : 3 });
-        return { id: b.id, nombre: b.nombre, empresa: b.empresa, ...r };
-      } catch (e) {
-        return { id: b.id, nombre: b.nombre, empresa: b.empresa, error: e.message };
-      }
+    return Promise.all(botsVisibles(req.usuario).map(async (b) => {
+      const base = { id: b.id, nombre: b.nombre, empresa: b.empresa };
+      const [evo, atencion] = await Promise.all([
+        metricas.resumen(evolution, b.instancia, { minutos: forzar ? 0 : 3, dias }).then((r) => ({ r }), (e) => ({ e })),
+        atencionDe(b, dias, req.log),
+      ]);
+      if (evo.e) return { ...base, periodo: dias, error: evo.e.message, atencion };
+      return { ...base, ...evo.r, atencion };
     }));
   });
 
+  // Todas las gestiones de los bots que el usuario puede ver.
+  app.get('/api/gestiones', async (req, rep) => {
+    if (!datos) return { configurado: false, gestiones: [] };
+    const dias = [7, 30, 90].includes(Number(req.query.dias)) ? Number(req.query.dias) : 30;
+    const estado = G.ESTADOS.includes(req.query.estado) ? req.query.estado : null;
+    const desde = Date.now() - dias * 86400e3;
+    const lista = [];
+    const errores = [];
+    await Promise.all(botsVisibles(req.usuario).map(async (b) => {
+      try {
+        const gs = G.conEstado(db, await datos.gestiones(b.instancia, null));
+        for (const g of gs) {
+          // Las pendientes se ven siempre; las resueltas, solo las del período.
+          if (g.estado === 'resuelta' && g.creado && Date.parse(g.creado) < desde) continue;
+          if (estado && g.estado !== estado) continue;
+          lista.push({ ...g, bot: { id: b.id, nombre: b.nombre, empresa: b.empresa } });
+        }
+      } catch (e) { req.log.warn(e, 'gestiones'); errores.push(b.nombre); }
+    }));
+    lista.sort((a, c) => String(c.creado || '').localeCompare(String(a.creado || '')) || c.numero.localeCompare(a.numero));
+    return { configurado: true, dias, gestiones: lista, errores };
+  });
+
+  app.patch('/api/gestiones/:numero', async (req, rep) => {
+    if (!datos) return falla(rep, 400, 'Falta conectar la base de los bots');
+    const numero = String(req.params.numero || '');
+    if (!/^[A-Za-z0-9_-]{2,40}$/.test(numero)) return falla(rep, 400, 'Número de gestión inválido');
+    const estado = String(req.body?.estado || '');
+    if (!G.ESTADOS.includes(estado)) return falla(rep, 400, 'Elegí abierta, en curso o resuelta');
+    let instancia;
+    try { instancia = await datos.instanciaDe(numero); } catch (e) { req.log.warn(e, 'gestión'); return falla(rep, 502, 'No pude leer la base de los bots'); }
+    const b = instancia && db.prepare('SELECT * FROM bots WHERE instancia = ?').get(instancia);
+    if (!b || !A.puedeVerEmpresa(req.usuario, b.empresa_id)) return falla(rep, 404, 'No existe esa gestión');
+    G.guardarEstado(db, numero, estado, req.usuario.nombre);
+    return { ok: true, numero, estado };
+  });
+
+  // Alertas para el administrador general (fallas de n8n en las últimas 24 h).
+  app.get('/api/alertas', { preHandler: soloSuper }, async (req) => {
+    if (!process.env.N8N_API_KEY) return { n8n: { sinConfigurar: true } };
+    try { return { n8n: await alertas.fallasN8n(n8n) }; }
+    catch (e) { req.log.warn(e, 'alertas n8n'); return { n8n: { error: e.message } }; }
+  });
+
   app.get('/salud', async () => ({ ok: true, pausas: pausas.origen }));
-  app.addHook('onClose', async () => { await pausas.cerrar(); });
+  app.addHook('onClose', async () => { await pausas.cerrar(); if (datos) await datos.cerrar(); });
   return app;
 }
 

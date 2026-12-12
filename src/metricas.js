@@ -3,8 +3,8 @@
 const evo = require('./evolution');
 
 const ZONA = process.env.TZ_PANEL || 'America/Argentina/Buenos_Aires';
-const DIAS = 7;
-const MAX_PAGINAS = 12; // tope de lectura: 12 páginas x 250 mensajes
+const PERIODOS = [7, 30]; // días que se pueden pedir
+const paginasPara = (dias) => (dias > 7 ? 24 : 12); // tope de lectura: páginas x 250 mensajes
 const SIN_RESPUESTA_MIN = 15; // minutos sin contestar para avisar
 
 const fmtDia = new Intl.DateTimeFormat('en-CA', { timeZone: ZONA, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -12,15 +12,15 @@ const fmtHora = new Intl.DateTimeFormat('en-GB', { timeZone: ZONA, hour: '2-digi
 const dia = (seg) => fmtDia.format(new Date(seg * 1000));
 const hora = (seg) => Number(fmtHora.format(new Date(seg * 1000)));
 
-function ultimosDias(ahoraSeg) {
+function ultimosDias(ahoraSeg, dias = 7) {
   const out = [];
-  for (let i = DIAS - 1; i >= 0; i--) out.push(dia(ahoraSeg - i * 86400));
+  for (let i = dias - 1; i >= 0; i--) out.push(dia(ahoraSeg - i * 86400));
   return out;
 }
 
-async function leerMensajesRecientes(evolution, instancia, desdeSeg) {
+async function leerMensajesRecientes(evolution, instancia, desdeSeg, maxPaginas = 12) {
   const todos = [];
-  for (let p = 1; p <= MAX_PAGINAS; p++) {
+  for (let p = 1; p <= maxPaginas; p++) {
     const resp = await evolution.mensajesTodos(instancia, p);
     const arr = Array.isArray(resp) ? resp : resp?.messages?.records || resp?.records || [];
     if (!arr.length) break;
@@ -39,14 +39,14 @@ async function leerMensajesRecientes(evolution, instancia, desdeSeg) {
   return todos;
 }
 
-async function calcular(evolution, instancia, ahoraSeg = Math.floor(Date.now() / 1000)) {
-  const desde = ahoraSeg - DIAS * 86400;
+async function calcular(evolution, instancia, ahoraSeg = Math.floor(Date.now() / 1000), dias = 7) {
+  const desde = ahoraSeg - dias * 86400;
   const hoy = dia(ahoraSeg);
 
   const [estadoR, chatsR, msgs] = await Promise.all([
     evolution.estado(instancia).catch(() => null),
     evolution.chats(instancia),
-    leerMensajesRecientes(evolution, instancia, desde).catch(() => []),
+    leerMensajesRecientes(evolution, instancia, desde, paginasPara(dias)).catch(() => []),
   ]);
 
   const chats = evo.normalizarChats(chatsR);
@@ -55,8 +55,8 @@ async function calcular(evolution, instancia, ahoraSeg = Math.floor(Date.now() /
     .slice(0, 20)
     .map((c) => ({ jid: c.jid, nombre: c.nombre || `+${c.numero}`, desde: c.ts, texto: c.ultimoTexto }));
 
-  const dias = ultimosDias(ahoraSeg).map((f) => ({ fecha: f, entrantes: 0, salientes: 0 }));
-  const porDia = Object.fromEntries(dias.map((d) => [d.fecha, d]));
+  const serie = ultimosDias(ahoraSeg, dias).map((f) => ({ fecha: f, entrantes: 0, salientes: 0 }));
+  const porDia = Object.fromEntries(serie.map((d) => [d.fecha, d]));
   const horas = Array(24).fill(0);
   const contactosSemana = new Set();
   const contactosHoy = new Set();
@@ -75,8 +75,8 @@ async function calcular(evolution, instancia, ahoraSeg = Math.floor(Date.now() /
   // Si Evolution no devolvió mensajes, por lo menos contamos charlas por su último movimiento.
   const charlasSemana = contactosSemana.size || chats.filter((c) => c.ts >= desde).length;
   const charlasHoy = contactosHoy.size || chats.filter((c) => c.ts && dia(c.ts) === hoy).length;
-  const entrantes = dias.reduce((a, d) => a + d.entrantes, 0);
-  const salientes = dias.reduce((a, d) => a + d.salientes, 0);
+  const entrantes = serie.reduce((a, d) => a + d.entrantes, 0);
+  const salientes = serie.reduce((a, d) => a + d.salientes, 0);
   const picoHora = horas.some((n) => n) ? horas.indexOf(Math.max(...horas)) : null;
 
   return {
@@ -86,7 +86,8 @@ async function calcular(evolution, instancia, ahoraSeg = Math.floor(Date.now() /
     contactosTotal: chats.length,
     mensajes: { entrantes, salientes },
     sinResponder,
-    dias,
+    periodo: dias,
+    dias: serie,
     horas,
     picoHora,
     calculado: ahoraSeg,
@@ -94,12 +95,13 @@ async function calcular(evolution, instancia, ahoraSeg = Math.floor(Date.now() /
 }
 
 const cache = new Map();
-async function resumen(evolution, instancia, { minutos = 3 } = {}) {
-  const c = cache.get(instancia);
+async function resumen(evolution, instancia, { minutos = 3, dias = 7 } = {}) {
+  const clave = instancia + '|' + dias;
+  const c = cache.get(clave);
   if (c && Date.now() - c.t < minutos * 60e3) return c.datos;
-  const datos = await calcular(evolution, instancia);
-  cache.set(instancia, { t: Date.now(), datos });
+  const datos = await calcular(evolution, instancia, undefined, dias);
+  cache.set(clave, { t: Date.now(), datos });
   return datos;
 }
 
-module.exports = { calcular, resumen, dia, hora, cache };
+module.exports = { calcular, resumen, dia, hora, cache, PERIODOS };

@@ -79,6 +79,8 @@ function normalizarChats(lista) {
       return {
         jid,
         numero: jid.split('@')[0],
+        // En charlas @lid, el número real viene aparte (sirve para encontrar la charla de una gestión).
+        numeroReal: String(ultimo?.key?.remoteJidAlt || c.remoteJidAlt || (jid.endsWith('@lid') ? '' : jid)).split('@')[0].replace(/\D/g, '') || null,
         nombre: c.pushName || c.name || ultimo?.pushName || null,
         foto: c.profilePicUrl || null,
         ultimoTexto: ultimo ? textoDeMensaje(ultimo) : '',
