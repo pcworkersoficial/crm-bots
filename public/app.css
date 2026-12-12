@@ -191,3 +191,16 @@ select.estado-gestion.resuelta{border-color:rgba(74,222,128,.6)}
   .bot{break-inside:avoid;border-color:#ccc}
   .graf .sal{fill:#9aa9bf}
 }
+
+
+/* Fábrica: plantillas y prueba desde el panel */
+.campo.plantilla{margin-bottom:10px;max-width:420px}
+.fabrica.prueba{margin-top:14px}
+.prueba-charla{display:flex;flex-direction:column;gap:8px;max-height:380px;overflow-y:auto;background:var(--panel2);border:1px solid var(--borde);border-radius:12px;padding:12px;margin:10px 0}
+.burbuja{max-width:80%;padding:8px 12px;border-radius:14px;white-space:pre-wrap;font-size:14px;display:flex;flex-direction:column;gap:4px}
+.burbuja.yo{align-self:flex-end;background:var(--acento);color:#04111F}
+.burbuja.bot{align-self:flex-start;background:var(--panel);border:1px solid var(--borde)}
+.burbuja.error{align-self:center;color:var(--error);font-size:13px}
+.burbuja small{color:var(--alerta);font-size:12px}
+.prueba-form{display:flex;gap:8px}
+.prueba-form .btn{flex:none}

@@ -1,5 +1,6 @@
 // Servidor del CRM: API JSON en /api y el panel (archivos estáticos) en /.
 const path = require('node:path');
+const crypto = require('node:crypto');
 const Fastify = require('fastify');
 const { abrir } = require('./db');
 const A = require('./auth');
@@ -9,10 +10,11 @@ const P = require('./pausas');
 const F = require('./fabrica');
 const n8nApi = require('./n8n');
 const D = require('./datosbots');
+const PL = require('./plantillas');
 const G = require('./gestiones');
 const alertas = require('./alertas');
 
-function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos } = {}) {
+function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos, fetchFn = fetch } = {}) {
   pausas = pausas || P.crear({ db });
   // Respuestas y gestiones que guardan los bots en su Postgres (null = no configurado).
   datos = datos === undefined ? D.crear() : datos;
@@ -168,8 +170,9 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   // ---------- Bots (instancias de Evolution) ----------
   app.get('/api/bots', async (req) => {
     const sql = 'SELECT b.*, e.nombre AS empresa FROM bots b JOIN empresas e ON e.id = b.empresa_id';
-    if (req.usuario.rol === 'superadmin') return db.prepare(sql + ' ORDER BY e.nombre, b.nombre').all();
-    return db.prepare(sql + ' WHERE b.empresa_id = ? ORDER BY b.nombre').all(req.usuario.empresa_id);
+    const sinClave = ({ clave_prueba, ...b }) => b; // la clave de prueba no sale del servidor
+    if (req.usuario.rol === 'superadmin') return db.prepare(sql + ' ORDER BY e.nombre, b.nombre').all().map(sinClave);
+    return db.prepare(sql + ' WHERE b.empresa_id = ? ORDER BY b.nombre').all(req.usuario.empresa_id).map(sinClave);
   });
 
   app.post('/api/bots', { preHandler: soloSuper }, async (req, rep) => {
@@ -249,6 +252,8 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     n8nUrl: String(process.env.N8N_URL || 'http://bots-n8n-1:5678').replace(/\/+$/, ''),
     credPostgres: { id: process.env.N8N_CRED_POSTGRES_ID || '', name: process.env.N8N_CRED_POSTGRES_NOMBRE || 'Postgres Bots' },
     credGemini: { id: process.env.N8N_CRED_GEMINI_ID || '', name: process.env.N8N_CRED_GEMINI_NOMBRE || 'Google Gemini(PaLM) Api account' },
+    // Opcional: credencial "Header Auth" de n8n con la clave de Evolution, para no escribirla en cada workflow.
+    credEvolution: process.env.N8N_CRED_EVOLUTION_ID ? { id: process.env.N8N_CRED_EVOLUTION_ID, name: process.env.N8N_CRED_EVOLUTION_NOMBRE || 'Evolution API' } : null,
     modelo: process.env.FABRICA_MODELO || 'models/gemini-3.5-flash-lite',
   });
   const faltaConfig = () => {
@@ -261,6 +266,11 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   };
   const datosDe = (b) => { try { return JSON.parse(b.datos || '{}'); } catch { return {}; } };
   const telPrueba = (v) => String(v || '').replace(/\D/g, '');
+  // Dos bots no pueden compartir el prefijo de gestión (DP-1001 tiene que ser de uno solo).
+  const prefijoEnUso = (prefijo, menosId = 0) => db.prepare('SELECT id, datos FROM bots WHERE fabrica = 1 AND id != ?').all(menosId)
+    .some((b) => datosDe(b).prefijo_gestion === prefijo);
+
+  app.get('/api/fabrica/plantillas', { preHandler: soloSuper }, async () => PL.lista());
 
   app.get('/api/fabrica/estado', { preHandler: soloSuper }, async () => ({ falta: faltaConfig() }));
 
@@ -280,20 +290,22 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     if (db.prepare('SELECT 1 FROM bots WHERE instancia = ?').get(instancia)) return falla(rep, 400, 'Esa instancia ya está cargada');
     const v = F.validarDatos(b.datos);
     if (v.error) return falla(rep, 400, v.error);
+    if (prefijoEnUso(v.datos.prefijo_gestion)) return falla(rep, 400, `El prefijo ${v.datos.prefijo_gestion} ya lo usa otro bot: elegí otro`);
     const numeroPrueba = telPrueba(b.numero_prueba);
     if (numeroPrueba.length < 10) return falla(rep, 400, 'Poné el número desde el que vas a probar el bot (con código de país)');
 
     const cfg = cfgFabrica();
-    const wf = F.workflow({ instancia, datos: v.datos, modoPrueba: true, numeroPrueba }, cfg);
+    const clavePrueba = crypto.randomBytes(18).toString('base64url');
+    const wf = F.workflow({ instancia, datos: v.datos, modoPrueba: true, numeroPrueba, clavePrueba }, cfg);
     let creado = null; let instanciaCreada = false;
     try {
       creado = await n8n.crear(wf);
       await n8n.activar(creado.id);
       await evolution.crearInstancia(instancia, `${cfg.n8nUrl}/webhook/${wf.webhookPath}`);
       instanciaCreada = true;
-      const r = db.prepare(`INSERT INTO bots (empresa_id, nombre, instancia, workflow_id, fabrica, datos, modo_prueba, numero_prueba)
-                            VALUES (?, ?, ?, ?, 1, ?, 1, ?)`)
-        .run(b.empresa_id, v.datos.nombre_bot, instancia, creado.id, JSON.stringify(v.datos), numeroPrueba);
+      const r = db.prepare(`INSERT INTO bots (empresa_id, nombre, instancia, workflow_id, fabrica, datos, modo_prueba, numero_prueba, clave_prueba)
+                            VALUES (?, ?, ?, ?, 1, ?, 1, ?, ?)`)
+        .run(b.empresa_id, v.datos.nombre_bot, instancia, creado.id, JSON.stringify(v.datos), numeroPrueba, clavePrueba);
       return { id: r.lastInsertRowid, workflow_id: creado.id };
     } catch (e) {
       req.log.error(e, 'fábrica: crear bot');
@@ -314,11 +326,12 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     const b = botDeFabrica(req, rep); if (!b) return rep;
     const v = req.body?.datos ? F.validarDatos(req.body.datos) : { datos: datosDe(b) };
     if (v.error) return falla(rep, 400, v.error);
+    if (req.body?.datos && prefijoEnUso(v.datos.prefijo_gestion, b.id)) return falla(rep, 400, `El prefijo ${v.datos.prefijo_gestion} ya lo usa otro bot: elegí otro`);
     const modoPrueba = req.body?.modo_prueba != null ? Boolean(req.body.modo_prueba) : Boolean(b.modo_prueba);
     const numeroPrueba = req.body?.numero_prueba != null ? telPrueba(req.body.numero_prueba) : b.numero_prueba;
     if (modoPrueba && String(numeroPrueba || '').length < 10) return falla(rep, 400, 'En modo prueba hace falta el número que prueba el bot');
     try {
-      const wf = F.actualizarConfig(await n8n.leer(b.workflow_id), { datos: v.datos, modoPrueba, numeroPrueba });
+      const wf = F.actualizarConfig(await n8n.leer(b.workflow_id), { datos: v.datos, modoPrueba, numeroPrueba, clavePrueba: b.clave_prueba });
       await n8n.actualizar(b.workflow_id, wf);
       // Volver a publicar para que tome la versión nueva.
       await n8n.activar(b.workflow_id).catch(async () => { await n8n.desactivar(b.workflow_id); await n8n.activar(b.workflow_id); });
@@ -329,6 +342,31 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     db.prepare('UPDATE bots SET nombre = ?, datos = ?, modo_prueba = ?, numero_prueba = ? WHERE id = ?')
       .run(v.datos.nombre_bot, JSON.stringify(v.datos), modoPrueba ? 1 : 0, numeroPrueba, b.id);
     return { ok: true };
+  });
+
+  // Charlar con el bot desde el panel, sin WhatsApp (rama "Prueba panel" del workflow).
+  app.post('/api/fabrica/:id/probar', { preHandler: soloSuper }, async (req, rep) => {
+    const b = botDeFabrica(req, rep); if (!b) return rep;
+    if (!b.clave_prueba) return falla(rep, 400, 'Este bot se creó antes de la prueba desde el panel: probalo por WhatsApp');
+    const texto = String(req.body?.texto || '').trim();
+    if (!texto || texto.length > 2000) return falla(rep, 400, 'Escribí un mensaje (hasta 2000 caracteres)');
+    const sesion = String(req.body?.sesion || 'panel').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'panel';
+    const url = `${cfgFabrica().n8nUrl}/webhook/fabrica-${encodeURIComponent(b.instancia)}-prueba`;
+    let r;
+    try {
+      r = await fetchFn(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-prueba': b.clave_prueba },
+        body: JSON.stringify({ texto, sesion }), signal: AbortSignal.timeout(60000),
+      });
+    } catch (e) {
+      req.log.warn(e, 'probar bot');
+      return falla(rep, 502, e.name === 'TimeoutError' ? 'El bot tardó demasiado en contestar' : 'No me pude conectar con n8n');
+    }
+    const cuerpo = await r.json().catch(() => null);
+    if (!r.ok || !cuerpo || typeof cuerpo.reply !== 'string') {
+      return falla(rep, 502, r.status === 404 ? 'n8n no encontró la prueba de este bot (¿el workflow está apagado?)' : 'El bot no pudo contestar: ' + (cuerpo?.error || cuerpo?.message || `HTTP ${r.status}`));
+    }
+    return { reply: cuerpo.reply, derivar: Boolean(cuerpo.derivar), motivo: String(cuerpo.motivo || ''), resumen: String(cuerpo.resumen || '') };
   });
 
   app.delete('/api/fabrica/:id', { preHandler: soloSuper }, async (req, rep) => {

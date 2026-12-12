@@ -2,7 +2,10 @@
 //
 // El workflow es el mismo esquema que Lara directa (Herlam), probado en producción:
 //   Evolution → Config → Normalizar → [pausa / anti-bucle] → Agente (Gemini + memoria Postgres)
-//   → Limpiar → Registrar respuesta (bot_log) → Responder por Evolution → ¿Derivar? → Avisar al equipo
+//   → Limpiar → Registrar respuesta (bot_log) → Responder por Evolution
+//   → ¿Abrir gestión? → Registrar gestión (bot_gestiones, ej. DP-1001) → Mandar número → ¿Derivar? → Avisar al equipo
+// Además tiene una rama aparte, "Prueba panel", para charlar con el bot desde el CRM antes de conectar
+// el WhatsApp: no manda nada por WhatsApp, no registra gestiones y usa una clave propia de cada bot.
 // y además:
 //   - si alguien del negocio contesta desde el celular, el bot se pausa 12 h en esa charla (bot_pausas);
 //   - modo prueba: el bot solo le contesta a numero_prueba hasta que se pasa a producción.
@@ -12,6 +15,20 @@ const crypto = require('node:crypto');
 const LIMITE_CAMPO = 8000;
 const CAMPOS_TEXTO = ['nombre_bot', 'negocio', 'rubro', 'horarios', 'direccion', 'envios', 'pagos',
   'productos', 'faq', 'derivar_cuando', 'extra'];
+
+const RESERVADOS = ['HL', 'PCW']; // prefijos de gestión que ya usan Lara y Mateo
+const MARCA_COMPLETAR = /\[completar/i;
+const ETIQUETAS = { nombre_bot: 'Nombre del bot', negocio: 'Nombre del negocio', rubro: '¿Qué hace el negocio?', horarios: 'Horarios',
+  direccion: 'Dirección y zona', envios: 'Envíos y entregas', pagos: 'Medios de pago', productos: 'Productos, servicios y precios',
+  faq: 'Preguntas frecuentes', derivar_cuando: '¿Cuándo pasar a una persona?', extra: 'Indicaciones extra' };
+
+// Prefijo de gestión sugerido: iniciales del negocio (Ferretería Don Pepe → FDP).
+function prefijoSugerido(negocio) {
+  const letras = String(negocio || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
+    .split(/[^A-Z0-9]+/).filter((w) => w && !['DE', 'LA', 'EL', 'LOS', 'LAS', 'Y', 'DEL'].includes(w)).map((w) => w[0]).join('');
+  const p = letras.slice(0, 4);
+  return p.length >= 2 ? p : (String(negocio || 'BOT').normalize('NFD').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 3) || 'BOT');
+}
 
 // Normaliza y valida lo que viene del formulario. Devuelve { datos } o { error }.
 function validarDatos(entrada = {}) {
@@ -30,6 +47,11 @@ function validarDatos(entrada = {}) {
   if (d.numero_avisos && (d.numero_avisos.length < 10 || d.numero_avisos.length > 15)) {
     return { error: 'El número para avisos va con código de país, sin espacios (ej: 5491112345678)' };
   }
+  const pendiente = CAMPOS_TEXTO.find((k) => MARCA_COMPLETAR.test(d[k]));
+  if (pendiente) return { error: `Todavía hay partes de la plantilla sin completar: buscá "[completar" en "${ETIQUETAS[pendiente] || pendiente}"` };
+  d.prefijo_gestion = String(entrada.prefijo_gestion ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '') || prefijoSugerido(d.negocio);
+  if (d.prefijo_gestion.length < 2 || d.prefijo_gestion.length > 5) return { error: 'El prefijo de gestión va de 2 a 5 letras (ej: DP)' };
+  if (RESERVADOS.includes(d.prefijo_gestion)) return { error: `El prefijo ${d.prefijo_gestion} ya lo usa otro bot` };
   return { datos: d };
 }
 
@@ -64,9 +86,13 @@ ${d.rubro}
 
 # CUÁNDO DERIVAR A UNA PERSONA
 ${derivar}
-Cuando derives, avisale al cliente que una persona del equipo le va a responder a la brevedad, y agregá AL FINAL
+Cuando derives, avisale al cliente que una persona del equipo le va a responder a la brevedad y que en un instante
+le llega su número de gestión en un mensaje aparte. Nunca inventes ni escribas vos un número de gestión.
+Si te preguntan por el estado de una gestión, no tenés acceso al seguimiento: decí que el equipo ya la tiene y, si lo piden, derivá de nuevo.
+Además, agregá AL FINAL
 de tu mensaje, en una línea aparte, exactamente esta etiqueta (el cliente no la ve):
-[DERIVAR|motivo corto|resumen de lo que necesita el cliente en una oración]
+[DERIVAR|motivo|resumen de lo que necesita el cliente en una oración]
+En "motivo" poné una sola de estas palabras: presupuesto, pedido, reclamo, turno, consulta.
 
 # INFORMACIÓN DEL NEGOCIO
 ${bloque('Horarios', d.horarios)}${bloque('Dirección y zona', d.direccion)}${bloque('Envíos y entregas', d.envios)}${bloque('Medios de pago', d.pagos)}${bloque('Productos, servicios y precios', d.productos)}${bloque('Preguntas frecuentes', d.faq)}${bloque('Indicaciones extra', d.extra)}`.replace(/\n{3,}/g, '\n\n').trim();
@@ -126,36 +152,66 @@ function consulta(nombre, sql, params, posicion, cred, extra = {}) {
   };
 }
 
-function envioEvolution(nombre, evoUrl, evoKey, numeroExpr, textoExpr, posicion) {
+// Si hay una credencial de n8n "Header Auth" con la clave de Evolution (N8N_CRED_EVOLUTION_ID), se usa esa y la
+// clave no queda escrita en el workflow. Si no, va en el encabezado como en los bots de antes.
+function envioEvolution(nombre, cfg, numeroExpr, textoExpr, posicion, extra = {}) {
+  const auth = cfg.credEvolution?.id
+    ? { authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth' }
+    : { sendHeaders: true, headerParameters: { parameters: [{ name: 'apikey', value: cfg.evoKey }] } };
   return {
     parameters: {
       method: 'POST',
-      url: `=${evoUrl}/message/sendText/{{ $('Normalizar').first().json.instance }}`,
-      sendHeaders: true, headerParameters: { parameters: [{ name: 'apikey', value: evoKey }] },
+      url: `=${cfg.evoUrl}/message/sendText/{{ $('Normalizar').first().json.instance }}`,
+      ...auth,
       sendBody: true, specifyBody: 'json',
       jsonBody: `={{ JSON.stringify({ number: ${numeroExpr}, text: ${textoExpr} }) }}`,
       options: {},
     },
     name: nombre, type: 'n8n-nodes-base.httpRequest', typeVersion: 4.2, position: posicion, id: crypto.randomUUID(),
+    ...(cfg.credEvolution?.id ? { credentials: { httpHeaderAuth: cfg.credEvolution } } : {}),
+    ...extra,
   };
 }
 
-function asignacionesConfig({ datos, modoPrueba, numeroPrueba }) {
-  const a = (name, value, type = 'string') => ({ id: crypto.randomUUID(), name, value, type });
-  return [
-    a('nombre_bot', datos.nombre_bot),
-    a('instrucciones', generarPrompt(datos)),
-    a('numero_avisos', datos.numero_avisos || ''),
-    a('modo_prueba', Boolean(modoPrueba), 'boolean'),
-    a('numero_prueba', String(numeroPrueba || '').replace(/\D/g, '')),
-  ];
+function responder(nombre, cuerpo, codigo, posicion) {
+  return {
+    parameters: { respondWith: 'json', responseBody: cuerpo, options: codigo ? { responseCode: codigo } : {} },
+    name: nombre, type: 'n8n-nodes-base.respondToWebhook', typeVersion: 1.1, position: posicion, id: crypto.randomUUID(),
+  };
 }
 
+const asignar = (name, value, type = 'string') => ({ id: crypto.randomUUID(), name, value, type });
+function asignacionesConfig({ datos, modoPrueba, numeroPrueba }) {
+  return [
+    asignar('nombre_bot', datos.nombre_bot),
+    asignar('instrucciones', generarPrompt(datos)),
+    asignar('numero_avisos', datos.numero_avisos || ''),
+    asignar('modo_prueba', Boolean(modoPrueba), 'boolean'),
+    asignar('numero_prueba', String(numeroPrueba || '').replace(/\D/g, '')),
+    asignar('prefijo_gestion', datos.prefijo_gestion || prefijoSugerido(datos.negocio)),
+    asignar('tratamiento', datos.tratamiento === 'usted' ? 'usted' : 'vos'),
+  ];
+}
+function asignacionesPrueba({ datos, clavePrueba }) {
+  return [asignar('instrucciones', generarPrompt(datos)), asignar('clave_prueba', String(clavePrueba || ''))];
+}
+
+// El número lo arma la base: prefijo + el siguiente después del mayor que exista (arranca en 1001).
+const SQL_GESTION = `WITH sig AS (
+  SELECT $6 || '-' || (COALESCE(MAX(NULLIF(substring(numero from '([0-9]+)$'), '')::int), 1000) + 1) AS numero
+    FROM bot_gestiones WHERE numero LIKE $6 || '-%')
+INSERT INTO bot_gestiones (numero, bot, instancia, telefono, nombre, area, resumen)
+SELECT numero, $7, $1, $2, $3, $4, $5 FROM sig RETURNING numero;`;
+
 // Arma el workflow completo. cfg: { evoUrl, evoKey, credPostgres:{id,name}, credGemini:{id,name}, modelo }
-function workflow({ instancia, datos, modoPrueba = true, numeroPrueba = '' }, cfg) {
+function workflow({ instancia, datos, modoPrueba = true, numeroPrueba = '', clavePrueba = '' }, cfg) {
   const webhookPath = `fabrica-${instancia}`;
+  const pruebaPath = `fabrica-${instancia}-prueba`;
   const N = "$('Normalizar').first().json";
   const L = "$('Limpiar respuesta').first().json";
+  const C = "$('Config').first().json";
+  const G = "$('Registrar gestión').first().json";
+  const P = "$('Prueba panel').first().json";
   const nodos = [
     { parameters: { httpMethod: 'POST', path: webhookPath, options: {} }, name: 'Evolution entrante',
       type: 'n8n-nodes-base.webhook', typeVersion: 2, position: [0, 300], id: crypto.randomUUID(), webhookId: crypto.randomUUID() },
@@ -186,11 +242,40 @@ function workflow({ instancia, datos, modoPrueba = true, numeroPrueba = '' }, cf
       position: [1640, 300], id: crypto.randomUUID() },
     consulta('Registrar respuesta', 'INSERT INTO bot_log (instancia, telefono) VALUES ($1, $2);',
       `${N}.instance, ${N}.realDigits`, [1860, 300], cfg.credPostgres, { alwaysOutputData: true }),
-    envioEvolution('Responder por Evolution', cfg.evoUrl, cfg.evoKey, `${N}.jid`, `${L}.reply`, [2080, 300]),
-    si('¿Derivar?', `${L}.derivar && !!$('Config').first().json.numero_avisos`, [2300, 300]),
-    envioEvolution('Avisar al equipo', cfg.evoUrl, cfg.evoKey, "String($('Config').first().json.numero_avisos)",
-      `'🔔 ' + $('Config').first().json.nombre_bot + ' derivó una consulta\\nCliente: ' + ${N}.name + ' (+' + ${N}.realDigits + ')\\nMotivo: ' + ${L}.motivo + '\\nResumen: ' + ${L}.resumen`,
-      [2520, 220]),
+    envioEvolution('Responder por Evolution', cfg, `${N}.jid`, `${L}.reply`, [2080, 300]),
+    si('¿Abrir gestión?', `${L}.derivar === true`, [2300, 300]),
+    consulta('Registrar gestión', SQL_GESTION,
+      `${N}.instance, ${N}.realDigits, ${N}.name, String(${L}.motivo || 'general').toLowerCase().slice(0, 40), ${L}.resumen, ${C}.prefijo_gestion, String(${C}.nombre_bot).toLowerCase()`,
+      [2520, 200], cfg.credPostgres, { alwaysOutputData: true, executeOnce: true }),
+    si('¿Gestión creada?', '!!$json.numero', [2740, 200]),
+    envioEvolution('Mandar número de gestión', cfg, `${N}.jid`,
+      `(${C}.tratamiento === 'usted' ? 'Le informamos su número de gestión: *' + ${G}.numero + '*. Consérvelo para cualquier consulta.' : 'Tu número de gestión es *' + ${G}.numero + '*. Guardalo por si querés consultar.')`,
+      [2960, 120], { onError: 'continueRegularOutput' }),
+    si('¿Derivar?', `${L}.derivar && !!${C}.numero_avisos`, [3180, 300]),
+    envioEvolution('Avisar al equipo', cfg, `String(${C}.numero_avisos)`,
+      `'🔔 ' + ${C}.nombre_bot + ' derivó una consulta' + ($('Registrar gestión').isExecuted && ${G}.numero ? '\\nGestión: ' + ${G}.numero : '') + '\\nCliente: ' + ${N}.name + ' (+' + ${N}.realDigits + ')\\nMotivo: ' + ${L}.motivo + '\\nResumen: ' + ${L}.resumen`,
+      [3400, 220]),
+
+    // ---- Prueba desde el panel (no toca WhatsApp) ----
+    { parameters: { httpMethod: 'POST', path: pruebaPath, responseMode: 'responseNode', options: {} }, name: 'Prueba panel',
+      type: 'n8n-nodes-base.webhook', typeVersion: 2, position: [0, 900], id: crypto.randomUUID(), webhookId: crypto.randomUUID() },
+    { parameters: { assignments: { assignments: asignacionesPrueba({ datos, clavePrueba }) }, options: {} },
+      name: 'Config prueba', type: 'n8n-nodes-base.set', typeVersion: 3.4, position: [220, 900], id: crypto.randomUUID() },
+    si('¿Clave de prueba?', `!!$json.clave_prueba && (${P}.headers['x-prueba'] === $json.clave_prueba) && !!String((${P}.body || {}).texto || '').trim()`, [440, 900]),
+    { parameters: { promptType: 'define', text: `={{ String(${P}.body.texto).slice(0, 2000) }}`,
+        options: { systemMessage: "={{ $('Config prueba').first().json.instrucciones }}" } },
+      name: 'Agente prueba', type: '@n8n/n8n-nodes-langchain.agent', typeVersion: 1.7, position: [680, 860], id: crypto.randomUUID() },
+    { parameters: { modelName: cfg.modelo || 'models/gemini-3.5-flash-lite', options: {} }, name: 'Gemini prueba',
+      type: '@n8n/n8n-nodes-langchain.lmChatGoogleGemini', typeVersion: 1, position: [640, 1080], id: crypto.randomUUID(),
+      credentials: { googlePalmApi: cfg.credGemini } },
+    { parameters: { sessionIdType: 'customKey', sessionKey: `={{ 'prueba:${instancia}:' + String((${P}.body || {}).sesion || 'panel').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) }}`,
+        tableName: 'fabrica_memory', contextWindowLength: 20 }, name: 'Memoria prueba',
+      type: '@n8n/n8n-nodes-langchain.memoryPostgresChat', typeVersion: 1.3, position: [780, 1080], id: crypto.randomUUID(),
+      credentials: { postgres: cfg.credPostgres } },
+    { parameters: { jsCode: LIMPIAR_JS }, name: 'Limpiar prueba', type: 'n8n-nodes-base.code', typeVersion: 2,
+      position: [960, 860], id: crypto.randomUUID() },
+    responder('Responder prueba', '={{ JSON.stringify($json) }}', null, [1180, 860]),
+    responder('Rechazar prueba', '={{ JSON.stringify({ error: "clave de prueba inválida o mensaje vacío" }) }}', 403, [680, 1000]),
   ];
   const c = (de, a, salida = 0, tipo = 'main') => ({ de, a, salida, tipo });
   const enlaces = [
@@ -200,28 +285,39 @@ function workflow({ instancia, datos, modoPrueba = true, numeroPrueba = '' }, cf
     c('¿Mensaje válido?', '¿Bot en pausa?'), c('¿Bot en pausa?', '¿Atender?'), c('¿Atender?', 'Agente'),
     c('Gemini', 'Agente', 0, 'ai_languageModel'), c('Memoria', 'Agente', 0, 'ai_memory'),
     c('Agente', 'Limpiar respuesta'), c('Limpiar respuesta', 'Registrar respuesta'),
-    c('Registrar respuesta', 'Responder por Evolution'), c('Responder por Evolution', '¿Derivar?'),
+    c('Registrar respuesta', 'Responder por Evolution'), c('Responder por Evolution', '¿Abrir gestión?'),
+    c('¿Abrir gestión?', 'Registrar gestión'), c('¿Abrir gestión?', '¿Derivar?', 1),
+    c('Registrar gestión', '¿Gestión creada?'),
+    c('¿Gestión creada?', 'Mandar número de gestión'), c('¿Gestión creada?', '¿Derivar?', 1),
+    c('Mandar número de gestión', '¿Derivar?'),
     c('¿Derivar?', 'Avisar al equipo'),
+    c('Prueba panel', 'Config prueba'), c('Config prueba', '¿Clave de prueba?'),
+    c('¿Clave de prueba?', 'Agente prueba'), c('¿Clave de prueba?', 'Rechazar prueba', 1),
+    c('Gemini prueba', 'Agente prueba', 0, 'ai_languageModel'), c('Memoria prueba', 'Agente prueba', 0, 'ai_memory'),
+    c('Agente prueba', 'Limpiar prueba'), c('Limpiar prueba', 'Responder prueba'),
   ];
   const connections = {};
   for (const e of enlaces) {
     connections[e.de] ||= {};
-    connections[e.de][e.tipo] ||= [[]];
+    connections[e.de][e.tipo] ||= [];
+    while (connections[e.de][e.tipo].length <= e.salida) connections[e.de][e.tipo].push([]);
     connections[e.de][e.tipo][e.salida].push({ node: e.a, type: e.tipo, index: 0 });
   }
   return {
     name: `${datos.nombre_bot} - ${datos.negocio} (fábrica)`,
-    nodes: nodos, connections, settings: { executionOrder: 'v1' }, webhookPath,
+    nodes: nodos, connections, settings: { executionOrder: 'v1' }, webhookPath, pruebaPath,
   };
 }
 
-// Cambia solo el nodo Config de un workflow ya creado (datos, modo prueba).
-function actualizarConfig(wf, { datos, modoPrueba, numeroPrueba }) {
+// Cambia solo los nodos Config (y Config prueba, si está) de un workflow ya creado.
+function actualizarConfig(wf, { datos, modoPrueba, numeroPrueba, clavePrueba }) {
   const nodo = (wf.nodes || []).find((n) => n.name === 'Config');
   if (!nodo) throw new Error('El workflow no tiene el nodo Config (¿lo editaron a mano?)');
   nodo.parameters.assignments = { assignments: asignacionesConfig({ datos, modoPrueba, numeroPrueba }) };
+  const prueba = wf.nodes.find((n) => n.name === 'Config prueba');
+  if (prueba) prueba.parameters.assignments = { assignments: asignacionesPrueba({ datos, clavePrueba }) };
   const nombre = `${datos.nombre_bot} - ${datos.negocio} (fábrica)`;
   return { ...wf, name: nombre };
 }
 
-module.exports = { validarDatos, generarPrompt, workflow, actualizarConfig, NORMALIZAR_JS, LIMPIAR_JS };
+module.exports = { validarDatos, generarPrompt, workflow, actualizarConfig, prefijoSugerido, NORMALIZAR_JS, LIMPIAR_JS, SQL_GESTION, RESERVADOS };

@@ -67,6 +67,19 @@ En **Administrar → Fábrica de bots** (solo admin general) se completa el form
 3. crea la instancia en Evolution con el webhook apuntando a n8n y muestra el QR.
 
 El bot nace en **modo prueba**: solo le contesta al número de prueba. *Pasar a producción* lo abre a todos.
+
+- **Plantillas por rubro** (ferretería, servicio técnico, comercio, gastronomía, salud, servicios): llenan el
+  formulario con lo típico. Lo que depende del negocio queda marcado `[completar: ...]` y la fábrica no deja
+  crear el bot hasta que no quede ninguna marca.
+- **Probar desde el panel** (*Probar* en la tabla de bots, o desde el QR): charla con el bot sin WhatsApp.
+  El workflow tiene una rama aparte (`fabrica-<instancia>-prueba`, protegida con una clave propia de cada bot
+  que nunca sale del servidor) que no manda mensajes ni abre gestiones.
+- **Número de gestión**: cuando el bot deriva, registra la gestión en `bot_gestiones` con el prefijo del bot
+  (ej. `FDP-1001`), le manda el número al cliente en un mensaje aparte y lo incluye en el aviso al equipo.
+  Así aparece en el dashboard y en Gestiones. Dos bots no pueden compartir prefijo (HL y PCW están reservados).
+- **Clave de Evolution fuera del workflow** (opcional): si se crea en n8n una credencial *Header Auth*
+  (nombre `apikey`, valor la clave de Evolution) y se pone su ID en `N8N_CRED_EVOLUTION_ID`, los bots nuevos
+  la usan en vez de llevar la clave escrita en cada nodo.
 *Editar* regenera el prompt y vuelve a publicar el workflow. *Eliminar* borra el workflow y la instancia.
 Si algo falla al crear, se deshace lo que se llegó a crear.
 

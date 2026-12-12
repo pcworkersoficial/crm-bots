@@ -67,6 +67,8 @@ const MIGRACIONES = [
      por TEXT,
      actualizado TEXT NOT NULL DEFAULT (datetime('now'))
    );`,
+  // Clave de cada bot de la fábrica para charlar con él desde el panel (rama "Prueba panel" del workflow).
+  `ALTER TABLE bots ADD COLUMN clave_prueba TEXT;`,
 ];
 
 function migrar(db) {
