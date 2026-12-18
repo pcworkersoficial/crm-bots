@@ -138,8 +138,15 @@ test('alertas de n8n: solo el administrador general, agrupadas por workflow', as
     fallas: async () => ({ data: [
       { id: '1', workflowId: 'w1', startedAt: ahora }, { id: '2', workflowId: 'w1', startedAt: ahora },
       { id: '3', workflowId: 'w2', startedAt: '2020-01-01T00:00:00Z' },
+      { id: '4', workflowId: 'w3', startedAt: ahora }, { id: '5', workflowId: 'w4', startedAt: ahora },
+      { id: '6', workflowId: 'w5', startedAt: ahora }, { id: '7', workflowId: 'borrado', startedAt: ahora },
     ] }),
-    workflows: async () => ({ data: [{ id: 'w1', name: 'Lara directa' }] }),
+    workflows: async () => ({ data: [
+      { id: 'w1', name: 'Lara directa' }, { id: 'w2', name: 'Mateo' },
+      { id: 'w3', name: 'TEMP prueba credencial Evolution' },
+      { id: 'w4', name: 'Lara - prueba de prompt recortado (no publicar)' },
+      { id: 'w5', name: 'Mateo viejo', isArchived: true },
+    ] }),
   };
   const { app } = armar({ n8n });
   const c = await entrar(app, 'herlam@x.com');
@@ -154,4 +161,9 @@ test('alertas de n8n: solo el administrador general, agrupadas por workflow', as
   } finally {
     if (antes === undefined) delete process.env.N8N_API_KEY; else process.env.N8N_API_KEY = antes;
   }
+});
+
+test('alertas de n8n: reconoce los workflows de prueba por el nombre', () => {
+  for (const n of ['TEMP prueba credencial Evolution', 'Lara (no publicar)', 'test webhook', 'fabrica-ferre-prueba']) assert.ok(alertas.esDePrueba(n), n);
+  for (const n of ['Lara directa (Evolution) - Herlam', 'Mateo directo v3 (router) - pcworkers', 'Contador bots (para la web)', 'Temporada']) assert.ok(!alertas.esDePrueba(n), n);
 });
