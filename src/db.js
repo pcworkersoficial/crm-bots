@@ -84,6 +84,16 @@ const MIGRACIONES = [
   // Lara ya tiene chat web en herlam.com.ar.
   `ALTER TABLE bots ADD COLUMN chat_web TEXT;
    UPDATE bots SET chat_web = 'lara' WHERE lower(nombre) LIKE 'lara%';`,
+  // Charlas de la web a las que alguien del equipo ya les escribió (por WhatsApp o por correo) desde el panel.
+  `CREATE TABLE web_contactados (
+     bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+     sesion TEXT NOT NULL,
+     canal TEXT NOT NULL CHECK (canal IN ('whatsapp','correo')),
+     destino TEXT,
+     por TEXT,
+     cuando TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (bot_id, sesion, canal)
+   );`,
 ];
 
 function migrar(db) {

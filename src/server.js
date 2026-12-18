@@ -15,6 +15,7 @@ const G = require('./gestiones');
 const alertas = require('./alertas');
 const PU = require('./push');
 const AV = require('./avisos');
+const T = require('./telefonos');
 
 function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos, fetchFn = fetch, webpush } = {}) {
   pausas = pausas || P.crear({ db });
@@ -247,18 +248,72 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     return b;
   }
 
+  const sesionValida = (s) => /^[\w.:-]{1,120}$/.test(String(s || ''));
+  function contactados(botId) {
+    const m = new Map();
+    for (const f of db.prepare('SELECT sesion, canal, destino, por, cuando FROM web_contactados WHERE bot_id = ?').all(botId)) {
+      const x = m.get(f.sesion) || {};
+      x[f.canal] = { destino: f.destino, por: f.por, cuando: f.cuando };
+      m.set(f.sesion, x);
+    }
+    return m;
+  }
+  const anotarContacto = (botId, sesion, canal, destino, por) => db.prepare(
+    `INSERT INTO web_contactados (bot_id, sesion, canal, destino, por) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (bot_id, sesion, canal) DO UPDATE SET destino = excluded.destino, por = excluded.por, cuando = datetime('now')`)
+    .run(botId, sesion, canal, destino, por);
+
   app.get('/api/bots/:id/web', async (req, rep) => {
     const b = botWeb(req, rep); if (!b) return rep;
-    try { return await datos.webCharlas(b.chat_web); }
+    try {
+      const yaEscritos = contactados(b.id);
+      return (await datos.webCharlas(b.chat_web)).map((c) => ({
+        ...c, whatsapp: T.telefonoWhatsApp(c.telefono), contactado: yaEscritos.get(c.id) || null,
+      }));
+    }
     catch (e) { req.log.warn(e, 'chat web'); return falla(rep, 502, 'No pude leer las charlas de la web'); }
   });
 
   app.get('/api/bots/:id/web/:sesion', async (req, rep) => {
     const b = botWeb(req, rep); if (!b) return rep;
     const sesion = String(req.params.sesion || '');
-    if (!/^[\w.:-]{1,120}$/.test(sesion)) return falla(rep, 400, 'Charla inválida');
+    if (!sesionValida(sesion)) return falla(rep, 400, 'Charla inválida');
     try { return { mensajes: await datos.webMensajes(b.chat_web, sesion) }; }
     catch (e) { req.log.warn(e, 'chat web'); return falla(rep, 502, 'No pude leer la charla'); }
+  });
+
+  // Escribirle por WhatsApp (desde el número del bot) a alguien que dejó su teléfono en el chat de la web.
+  // Desde ahí la charla sigue en Charlas como cualquier otra, y el bot queda en pausa en esa charla.
+  app.post('/api/bots/:id/web/:sesion/whatsapp', async (req, rep) => {
+    const b = botWeb(req, rep); if (!b) return rep;
+    const sesion = String(req.params.sesion || '');
+    if (!sesionValida(sesion)) return falla(rep, 400, 'Charla inválida');
+    const numero = String(req.body?.numero || '').replace(/\D/g, '');
+    if (numero.length < 11 || numero.length > 15) return falla(rep, 400, 'Revisá el número: va con código de país y de área, por ejemplo 5491155551234');
+    const texto = String(req.body?.texto || '').trim();
+    if (!texto || texto.length > 4000) return falla(rep, 400, 'Escribí un mensaje (hasta 4000 caracteres)');
+    const jid = numero + '@s.whatsapp.net';
+    try {
+      avisos.notarEnvioPanel(b.instancia, jid);
+      await evolution.enviarTexto(b.instancia, numero, texto);
+    } catch (e) {
+      const sinWa = /no tiene WhatsApp|exists/i.test(e.message);
+      return falla(rep, 502, sinWa ? 'Ese número no tiene WhatsApp (o está mal escrito)' : e.message);
+    }
+    const pausa = await pausas.pausar(b.instancia, jid, { minutos: P.AUTO_MINUTOS, por: req.usuario.nombre, soloAlargar: true })
+      .catch((e) => { req.log.warn(e, 'pausa automática'); return null; });
+    anotarContacto(b.id, sesion, 'whatsapp', numero, req.usuario.nombre);
+    return { ok: true, jid, pausa };
+  });
+
+  // El correo sale desde el programa de mail del que usa el panel: acá solo se anota que se le escribió.
+  app.post('/api/bots/:id/web/:sesion/correo', async (req, rep) => {
+    const b = botWeb(req, rep); if (!b) return rep;
+    const sesion = String(req.params.sesion || '');
+    if (!sesionValida(sesion)) return falla(rep, 400, 'Charla inválida');
+    const email = String(req.body?.email || '').trim().slice(0, 200);
+    anotarContacto(b.id, sesion, 'correo', email, req.usuario.nombre);
+    return { ok: true };
   });
 
   app.post('/api/bots/:id/chats/:jid/enviar', async (req, rep) => {

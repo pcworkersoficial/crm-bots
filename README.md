@@ -116,5 +116,13 @@ por Evolution, así que sus charlas se leen del Postgres de los bots (`BOTS_PG_U
   `[[DATOS|nombre=...|telefono=...|email=...|empresa=...|localidad=...]]`, que el workflow saca antes de responder.
 - `<clave>_web_memory`: el historial de la memoria del agente.
 
-La columna `bots.chat_web` dice la clave (ej. `lara`). La pestaña **Chat web** es de solo lectura: a la web no se le
-puede contestar después. Desde ahí se descarga la lista de contactos en CSV.
+La columna `bots.chat_web` dice la clave (ej. `lara`). A la web no se le puede contestar después, así que desde la
+ficha de cada charla se le escribe a la persona:
+
+- **Por WhatsApp**, desde el número del bot (Evolution). El teléfono que escribió se pasa a formato WhatsApp
+  (`src/telefonos.js`, pensado para Argentina) y se puede corregir antes de mandar. El bot queda en pausa en esa
+  charla (`PAUSA_AUTO_MINUTOS`) y la conversación sigue en **Charlas**.
+- **Por correo**, con el programa de mail de quien usa el panel (link `mailto:` con el saludo armado).
+
+Lo que se le escribió queda anotado en `web_contactados` (SQLite del panel). También se descarga la lista de
+contactos en CSV.

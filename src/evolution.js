@@ -21,7 +21,10 @@ function cliente({ url = process.env.EVOLUTION_URL, apikey = process.env.EVOLUTI
     let datos;
     try { datos = texto ? JSON.parse(texto) : null; } catch { datos = texto; }
     if (!r.ok) {
-      const msg = datos?.response?.message?.join?.(', ') || datos?.message || `HTTP ${r.status}`;
+      // Evolution a veces manda objetos en message (ej. { exists: false } cuando el número no tiene WhatsApp).
+      const partes = datos?.response?.message?.map?.((m) => (m && typeof m === 'object'
+        ? (m.exists === false ? 'el número no tiene WhatsApp' : JSON.stringify(m)) : String(m)));
+      const msg = partes?.join(', ') || datos?.message || `HTTP ${r.status}`;
       throw new Error(`Evolution: ${msg}`);
     }
     return datos;

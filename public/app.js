@@ -363,7 +363,7 @@
     var conv = h('section', { class: 'conv' }, [h('div', { class: 'vacio', text: 'Elegí una charla de la izquierda.' })]);
     cont.appendChild(h('aside', { class: 'lista' }, [h('div', { class: 'cab' }, [sel, buscar, exportar]), lista]));
     cont.appendChild(conv);
-    var charlas = [], actual = null, ficha = null, msgs = null;
+    var charlas = [], actual = null, ficha = null, msgs = null, acciones = null, botsWeb = [];
 
     function titulo(c) { return c.nombre || 'Visitante web'; }
     function cuando(c) { return c.actualizado ? haceIso(c.actualizado) : 'antes del registro'; }
@@ -384,8 +384,10 @@
       if (!f.length) { lista.appendChild(h('div', { class: 'vacio', text: charlas.length ? 'Nada con esa búsqueda.' : 'Todavía no hay charlas en la web.' })); return; }
       f.forEach(function (c) {
         var tiene = c.telefono || c.email;
+        var etiqueta = c.contactado ? h('span', { class: 'tag ok', text: c.contactado.whatsapp ? 'Le escribieron por WhatsApp' : 'Le escribieron por correo' })
+          : tiene ? null : h('span', { class: 'tag pausa', text: 'Sin contacto' });
         lista.appendChild(h('button', { class: 'chat' + (actual && actual.id === c.id ? ' on' : ''), on: { click: function () { abrir(c); } } }, [
-          h('div', { class: 'n' }, [h('span', {}, [titulo(c), tiene ? null : h('span', { class: 'tag pausa', text: 'Sin contacto' })]), h('small', { text: cuando(c) })]),
+          h('div', { class: 'n' }, [h('span', {}, [titulo(c), etiqueta]), h('small', { text: cuando(c) })]),
           h('div', { class: 'u', text: [c.empresa, c.localidad].filter(Boolean).join(' · ') || c.primerMensaje || (c.mensajes + ' mensajes') }),
         ]));
       });
@@ -397,15 +399,76 @@
     }
     function pintarFicha() {
       if (!ficha || !actual) return;
-      var c = actual, wa = String(c.telefono || '').replace(/\D/g, '');
-      if (wa.length === 10) wa = '549' + wa; // celular argentino escrito sin el 54 9
+      var c = actual;
       ficha.textContent = '';
       ficha.appendChild(dato('Nombre', c.nombre));
-      ficha.appendChild(dato('Teléfono', c.telefono, wa.length >= 10 ? 'https://wa.me/' + wa : null));
+      ficha.appendChild(dato('Teléfono', c.telefono, c.whatsapp ? 'tel:+' + c.whatsapp : null));
       ficha.appendChild(dato('Correo', c.email, c.email ? 'mailto:' + c.email : null));
       ficha.appendChild(dato('Veterinaria o institución', c.empresa));
       ficha.appendChild(dato('Localidad', c.localidad));
       ficha.appendChild(dato('Primer mensaje', c.creado ? fechaCorta(c.creado) : ''));
+      pintarAcciones();
+    }
+
+    // ---- Escribirle a la persona por WhatsApp (desde el número del bot) o por correo ----
+    function empresaActual() { var b = botsWeb.filter(function (x) { return String(x.id) === sel.value; })[0]; return b ? b.empresa : ''; }
+    function saludo(c) {
+      var emp = empresaActual();
+      return 'Hola' + (c.nombre ? ', ' + c.nombre.split(' ')[0] : '') + '. Le escribimos de ' + (emp || 'nuestra empresa') +
+        ' por la consulta que nos dejó en nuestra página web. ';
+    }
+    function pintarAcciones() {
+      if (!acciones || !actual) return;
+      var c = actual;
+      acciones.textContent = '';
+      var yaWa = c.contactado && c.contactado.whatsapp, yaMail = c.contactado && c.contactado.correo;
+      if (yaWa) {
+        acciones.appendChild(h('span', { class: 'nota bien', text: 'Le escribió ' + (yaWa.por || 'alguien del equipo') + ' por WhatsApp (' + horaUtc(yaWa.cuando) + ').' }));
+        acciones.appendChild(h('button', { class: 'btn sec chico', text: 'Ver la charla de WhatsApp', on: { click: function () {
+          abrirLuego = { bot: Number(sel.value), jid: yaWa.destino + '@s.whatsapp.net' }; vista = 'bandeja'; pintar();
+        } } }));
+      }
+      if (c.telefono || c.whatsapp) {
+        acciones.appendChild(h('button', { class: 'btn chico', text: yaWa ? 'Escribirle otra vez por WhatsApp' : 'Escribirle por WhatsApp', on: { click: abrirWhatsApp } }));
+      }
+      if (c.email) {
+        var asunto = 'Su consulta en la web' + (empresaActual() ? ' de ' + empresaActual() : '');
+        acciones.appendChild(h('a', { class: 'btn sec chico', text: yaMail ? 'Escribirle otra vez por correo' : 'Escribirle por correo',
+          href: 'mailto:' + encodeURIComponent(c.email) + '?subject=' + encodeURIComponent(asunto) + '&body=' + encodeURIComponent(saludo(c)),
+          on: { click: function () {
+            api('POST', '/api/bots/' + sel.value + '/web/' + encodeURIComponent(c.id) + '/correo', { email: c.email }).then(cargar).catch(function () {});
+          } } }));
+      }
+      if (!c.telefono && !c.email) acciones.appendChild(h('span', { class: 'nota', text: 'No dejó teléfono ni correo: no hay forma de escribirle.' }));
+    }
+    function abrirWhatsApp() {
+      var c = actual; if (!c || !acciones) return;
+      acciones.textContent = '';
+      var num = h('input', { type: 'tel', value: c.whatsapp || String(c.telefono || '').replace(/\D/g, ''), 'aria-label': 'Número de WhatsApp' });
+      var txt = h('textarea', { rows: '4' }); txt.value = saludo(c);
+      var err = h('p', { class: 'error' });
+      var btn = h('button', { class: 'btn', text: 'Enviar por WhatsApp' });
+      var ayuda = c.whatsapp ? 'Revisá que el número esté bien antes de mandar.' :
+        'No pude armar el número solo con lo que escribió (' + (c.telefono || 'nada') + '): completalo con 549 + código de área + número, sin 0 ni 15.';
+      btn.addEventListener('click', function () {
+        btn.disabled = true; err.textContent = '';
+        api('POST', '/api/bots/' + sel.value + '/web/' + encodeURIComponent(c.id) + '/whatsapp', { numero: num.value, texto: txt.value })
+          .then(function (r) {
+            c.contactado = c.contactado || {};
+            c.contactado.whatsapp = { destino: r.jid.split('@')[0], por: yo.nombre, cuando: new Date().toISOString().replace('T', ' ').slice(0, 19) };
+            pintarAcciones(); pintarLista(); cargar();
+          })
+          .catch(function (x) { err.textContent = x.message; btn.disabled = false; });
+      });
+      acciones.appendChild(h('div', { class: 'escribir-wa' }, [
+        h('label', {}, [h('small', { text: 'Número de WhatsApp (con 549 y el código de área)' }), num]),
+        h('small', { class: 'nota', text: ayuda }),
+        txt,
+        h('small', { class: 'nota', text: 'Sale desde el número del bot. Cuando conteste, el bot queda en pausa en esa charla y la seguís en Charlas.' }),
+        h('div', { class: 'fila-botones' }, [btn, h('button', { class: 'btn sec', text: 'Cancelar', on: { click: pintarAcciones } })]),
+        err,
+      ]));
+      txt.focus(); txt.setSelectionRange(txt.value.length, txt.value.length);
     }
     function abrir(c) {
       actual = c; cont.classList.add('abierta'); pintarLista();
@@ -416,9 +479,10 @@
         h('button', { class: 'btn sec volver', text: '←', 'aria-label': 'Volver', on: { click: function () { cont.classList.remove('abierta'); actual = null; } } }),
         h('div', { class: 'quien' }, [h('b', { text: titulo(c) }), h('div', { class: 'estado', text: 'Chat de la página web · ' + cuando(c) })]),
       ]));
+      acciones = h('div', { class: 'acciones-web' });
       conv.appendChild(ficha);
+      conv.appendChild(acciones);
       conv.appendChild(msgs);
-      conv.appendChild(h('p', { class: 'nota web-nota', text: 'A la web no se le puede contestar desde acá: si dejó teléfono o correo, escribile por ahí.' }));
       pintarFicha();
       cargarMsgs();
     }
@@ -453,6 +517,7 @@
         lista.appendChild(h('div', { class: 'vacio', text: 'Ningún bot tiene chat en la página web todavía.' }));
         sel.hidden = true; buscar.hidden = true; exportar.hidden = true; return;
       }
+      botsWeb = conWeb;
       conWeb.forEach(function (b) { sel.appendChild(h('option', { value: b.id, text: b.nombre + (yo.rol === 'superadmin' ? ' · ' + b.empresa : '') })); });
       cargar();
       timer = setInterval(function () { cargar(); cargarMsgs(); }, 15000);

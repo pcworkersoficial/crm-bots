@@ -213,5 +213,11 @@ select.estado-gestion.resuelta{border-color:rgba(74,222,128,.6)}
 .ficha small{display:block;font-size:12px;color:var(--suave)}
 .ficha span,.ficha a{font-size:14px;word-break:break-word}
 .ficha .falta{color:var(--suave);font-style:italic}
-.web-nota{padding:10px 16px;margin:0;border-top:1px solid var(--borde)}
 .top nav button{white-space:nowrap}
+.acciones-web{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--borde)}
+.acciones-web:empty{display:none}
+.escribir-wa{display:grid;gap:8px;width:100%}
+.escribir-wa label small{display:block;font-size:12px;color:var(--suave);margin-bottom:4px}
+.escribir-wa input{max-width:260px}
+.escribir-wa textarea{width:100%;resize:vertical}
+.fila-botones{display:flex;gap:8px;flex-wrap:wrap}

@@ -111,8 +111,10 @@ test('migración: los bots que se llaman Lara quedan con chat web', () => {
   const archivo = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'crm-')), 'crm.db');
   // Base "vieja": todas las migraciones menos la última, con Lara ya cargada.
   const db1 = abrir(archivo);
+  // La de chat_web es la anteúltima (la última crea web_contactados).
   const ultima = db1.prepare('SELECT max(n) AS n FROM migraciones').get().n;
-  db1.prepare('DELETE FROM migraciones WHERE n = ?').run(ultima);
+  db1.prepare('DELETE FROM migraciones WHERE n >= ?').run(ultima - 1);
+  db1.exec('DROP TABLE web_contactados');
   db1.prepare("INSERT INTO empresas (id, nombre) VALUES (1, 'Herlam')").run();
   db1.prepare("INSERT INTO bots (empresa_id, nombre, instancia) VALUES (1, 'Lara', 'herlam'), (1, 'Otro', 'otro')").run();
   db1.exec('ALTER TABLE bots DROP COLUMN chat_web');
@@ -122,4 +124,79 @@ test('migración: los bots que se llaman Lara quedan con chat web', () => {
     [{ instancia: 'herlam', chat_web: 'lara' }, { instancia: 'otro', chat_web: null }]);
   db2.close();
   void Database;
+});
+
+// ---------- Escribirle por WhatsApp o por correo a alguien del chat web ----------
+const T = require('../src/telefonos');
+
+test('teléfonos escritos a mano → número de WhatsApp', () => {
+  const casos = {
+    '11 5555-1234': '5491155551234', '011 15 5555-1234': '5491155551234', '+54 9 11 5555 1234': '5491155551234',
+    '+54 11 5555 1234': '5491155551234', '0221 15 444-5555': '5492214445555', '0351 155 123456': '5493515123456',
+    '+1 415 555 1234': '14155551234', '15 5555 1234': '', 'abc': '', '': '',
+  };
+  for (const [entrada, esperado] of Object.entries(casos)) assert.equal(T.telefonoWhatsApp(entrada), esperado, entrada);
+});
+
+function armarEnvios({ falla } = {}) {
+  const db = abrir(':memory:');
+  const enviados = [];
+  const evolution = {
+    estado: async () => ({}), chats: async () => [],
+    enviarTexto: async (inst, numero, texto) => { if (falla) throw new Error(falla); enviados.push({ inst, numero, texto }); return {}; },
+  };
+  const datos = {
+    respuestas: async () => ({ total: 0, porDia: {}, telefonos: [] }), gestiones: async () => [], instanciaDe: async () => null,
+    webCharlas: async () => [{ id: 's1', nombre: 'Ana', telefono: '011 15 5555-1234', email: 'ana@x.com' }],
+    webMensajes: async () => [], cerrar: async () => {},
+  };
+  const app = construir({ db, evolution, datos, logger: false });
+  db.prepare("INSERT INTO empresas (id, nombre) VALUES (1, 'Herlam'), (2, 'PC Workers')").run();
+  db.prepare("INSERT INTO bots (id, empresa_id, nombre, instancia, chat_web) VALUES (1, 1, 'Lara', 'herlam', 'lara')").run();
+  const usuario = (email, rol, empresa) => db.prepare('INSERT INTO usuarios (empresa_id, nombre, email, clave, rol, debe_cambiar_clave) VALUES (?, ?, ?, ?, ?, 0)')
+    .run(empresa, email.split('@')[0], email, A.hashClave('clave-segura-123'), rol);
+  usuario('herlam@x.com', 'agente', 1);
+  usuario('pcw@x.com', 'agente', 2);
+  return { app, db, enviados };
+}
+const mandar = (app, cookie, url, payload) => app.inject({ method: 'POST', url, payload, headers: { cookie, 'x-crm': '1' } });
+
+test('API: escribirle por WhatsApp a una charla web manda, pausa al bot y queda anotado', async () => {
+  const { app, db, enviados } = armarEnvios();
+  const herlam = await entrar(app, 'herlam@x.com');
+  let l = (await ver(app, herlam, '/api/bots/1/web')).json();
+  assert.equal(l[0].whatsapp, '5491155551234');
+  assert.equal(l[0].contactado, null);
+
+  let r = await mandar(app, herlam, '/api/bots/1/web/s1/whatsapp', { numero: '549 11 5555-1234', texto: 'Hola Ana' });
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.json().jid, '5491155551234@s.whatsapp.net');
+  assert.deepEqual(enviados, [{ inst: 'herlam', numero: '5491155551234', texto: 'Hola Ana' }]);
+  assert.ok(db.prepare("SELECT 1 FROM bot_pausas WHERE instancia = 'herlam' AND numero = '5491155551234'").get(), 'el bot queda en pausa');
+  l = (await ver(app, herlam, '/api/bots/1/web')).json();
+  assert.equal(l[0].contactado.whatsapp.destino, '5491155551234');
+  assert.equal(l[0].contactado.whatsapp.por, 'herlam');
+
+  assert.equal((await mandar(app, herlam, '/api/bots/1/web/s1/whatsapp', { numero: '1234', texto: 'x' })).statusCode, 400);
+  assert.equal((await mandar(app, herlam, '/api/bots/1/web/s1/whatsapp', { numero: '5491155551234', texto: '  ' })).statusCode, 400);
+  const pcw = await entrar(app, 'pcw@x.com');
+  assert.equal((await mandar(app, pcw, '/api/bots/1/web/s1/whatsapp', { numero: '5491155551234', texto: 'x' })).statusCode, 404);
+
+  r = await mandar(app, herlam, '/api/bots/1/web/s1/correo', { email: 'ana@x.com' });
+  assert.equal(r.statusCode, 200);
+  l = (await ver(app, herlam, '/api/bots/1/web')).json();
+  assert.equal(l[0].contactado.correo.destino, 'ana@x.com');
+  assert.equal(enviados.length, 1);
+  await app.close();
+});
+
+test('API: si el número no tiene WhatsApp lo dice claro y no anota nada', async () => {
+  const { app, db } = armarEnvios({ falla: 'Evolution: el número no tiene WhatsApp' });
+  const herlam = await entrar(app, 'herlam@x.com');
+  const r = await mandar(app, herlam, '/api/bots/1/web/s1/whatsapp', { numero: '5491155551234', texto: 'Hola' });
+  assert.equal(r.statusCode, 502);
+  assert.match(r.json().error || r.json().mensaje || JSON.stringify(r.json()), /no tiene WhatsApp/);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM web_contactados').get().n, 0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM bot_pausas').get().n, 0);
+  await app.close();
 });
