@@ -80,6 +80,10 @@ const MIGRACIONES = [
      aparato TEXT,
      creada TEXT NOT NULL DEFAULT (datetime('now'))
    );`,
+  // Chat de la página web del bot (n8n Chat Trigger): clave del bot en web_contactos y tabla <clave>_web_memory.
+  // Lara ya tiene chat web en herlam.com.ar.
+  `ALTER TABLE bots ADD COLUMN chat_web TEXT;
+   UPDATE bots SET chat_web = 'lara' WHERE lower(nombre) LIKE 'lara%';`,
 ];
 
 function migrar(db) {

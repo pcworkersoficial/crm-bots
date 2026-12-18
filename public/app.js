@@ -154,7 +154,7 @@
     app.appendChild(barra());
     var main = h('main');
     app.appendChild(main);
-    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else resumen(main);
+    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else resumen(main);
   }
 
   function login() {
@@ -204,7 +204,7 @@
     var esAdmin = yo.rol === 'superadmin' || yo.rol === 'admin';
     return h('header', { class: 'top' }, [
       h('b', { text: 'CRM' }),
-      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
+      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         crearBotonInstalar(),
@@ -348,6 +348,114 @@
         });
       }
       timer = setInterval(function () { cargarChats(); if (actual && actual._recargar) actual._recargar(); }, 10000);
+    });
+  }
+
+  // ---------- Chat de la página web ----------
+  // Solo lectura: lo que la gente charló con el bot en la web y los datos que dejó.
+  function chatWeb(main) {
+    var cont = h('div', { class: 'bandeja' });
+    main.appendChild(cont);
+    var sel = h('select', { 'aria-label': 'Bot' });
+    var buscar = h('input', { type: 'search', placeholder: 'Buscar por nombre, teléfono, correo o veterinaria' });
+    var exportar = h('button', { class: 'btn sec chico', text: 'Descargar contactos (CSV)' });
+    var lista = h('div', { class: 'chats' });
+    var conv = h('section', { class: 'conv' }, [h('div', { class: 'vacio', text: 'Elegí una charla de la izquierda.' })]);
+    cont.appendChild(h('aside', { class: 'lista' }, [h('div', { class: 'cab' }, [sel, buscar, exportar]), lista]));
+    cont.appendChild(conv);
+    var charlas = [], actual = null, ficha = null, msgs = null;
+
+    function titulo(c) { return c.nombre || 'Visitante web'; }
+    function cuando(c) { return c.actualizado ? haceIso(c.actualizado) : 'antes del registro'; }
+    function textoBusqueda(c) { return [c.nombre, c.telefono, c.email, c.empresa, c.localidad, c.primerMensaje].join(' ').toLowerCase(); }
+
+    function cargar() {
+      if (!sel.value) return;
+      api('GET', '/api/bots/' + sel.value + '/web').then(function (l) {
+        charlas = l;
+        if (actual) { var f = charlas.filter(function (x) { return x.id === actual.id; })[0]; if (f) { actual = f; pintarFicha(); } }
+        pintarLista();
+      }).catch(function (x) { lista.textContent = ''; lista.appendChild(h('div', { class: 'vacio', text: x.message })); });
+    }
+    function pintarLista() {
+      var q = buscar.value.trim().toLowerCase();
+      lista.textContent = '';
+      var f = charlas.filter(function (c) { return !q || textoBusqueda(c).indexOf(q) > -1; });
+      if (!f.length) { lista.appendChild(h('div', { class: 'vacio', text: charlas.length ? 'Nada con esa búsqueda.' : 'Todavía no hay charlas en la web.' })); return; }
+      f.forEach(function (c) {
+        var tiene = c.telefono || c.email;
+        lista.appendChild(h('button', { class: 'chat' + (actual && actual.id === c.id ? ' on' : ''), on: { click: function () { abrir(c); } } }, [
+          h('div', { class: 'n' }, [h('span', {}, [titulo(c), tiene ? null : h('span', { class: 'tag pausa', text: 'Sin contacto' })]), h('small', { text: cuando(c) })]),
+          h('div', { class: 'u', text: [c.empresa, c.localidad].filter(Boolean).join(' · ') || c.primerMensaje || (c.mensajes + ' mensajes') }),
+        ]));
+      });
+    }
+    function dato(etiqueta, valor, link) {
+      var v = !valor ? h('span', { class: 'falta', text: 'No lo dejó' })
+        : link ? h('a', { href: link, target: '_blank', rel: 'noopener', text: valor }) : h('span', { text: valor });
+      return h('div', {}, [h('small', { text: etiqueta }), v]);
+    }
+    function pintarFicha() {
+      if (!ficha || !actual) return;
+      var c = actual, wa = String(c.telefono || '').replace(/\D/g, '');
+      if (wa.length === 10) wa = '549' + wa; // celular argentino escrito sin el 54 9
+      ficha.textContent = '';
+      ficha.appendChild(dato('Nombre', c.nombre));
+      ficha.appendChild(dato('Teléfono', c.telefono, wa.length >= 10 ? 'https://wa.me/' + wa : null));
+      ficha.appendChild(dato('Correo', c.email, c.email ? 'mailto:' + c.email : null));
+      ficha.appendChild(dato('Veterinaria o institución', c.empresa));
+      ficha.appendChild(dato('Localidad', c.localidad));
+      ficha.appendChild(dato('Primer mensaje', c.creado ? fechaCorta(c.creado) : ''));
+    }
+    function abrir(c) {
+      actual = c; cont.classList.add('abierta'); pintarLista();
+      conv.textContent = '';
+      ficha = h('div', { class: 'ficha' });
+      msgs = h('div', { class: 'msgs' });
+      conv.appendChild(h('div', { class: 'cab' }, [
+        h('button', { class: 'btn sec volver', text: '←', 'aria-label': 'Volver', on: { click: function () { cont.classList.remove('abierta'); actual = null; } } }),
+        h('div', { class: 'quien' }, [h('b', { text: titulo(c) }), h('div', { class: 'estado', text: 'Chat de la página web · ' + cuando(c) })]),
+      ]));
+      conv.appendChild(ficha);
+      conv.appendChild(msgs);
+      conv.appendChild(h('p', { class: 'nota web-nota', text: 'A la web no se le puede contestar desde acá: si dejó teléfono o correo, escribile por ahí.' }));
+      pintarFicha();
+      cargarMsgs();
+    }
+    function cargarMsgs() {
+      var c = actual; if (!c || !msgs) return;
+      api('GET', '/api/bots/' + sel.value + '/web/' + encodeURIComponent(c.id)).then(function (r) {
+        if (actual !== c) return;
+        var abajo = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
+        msgs.textContent = '';
+        if (!r.mensajes.length) msgs.appendChild(h('div', { class: 'vacio', text: 'Sin mensajes.' }));
+        r.mensajes.forEach(function (m) { msgs.appendChild(h('div', { class: 'msg' + (m.deMi ? ' mio' : '') }, [m.texto])); });
+        if (abajo || !msgs.dataset.listo) { msgs.scrollTop = msgs.scrollHeight; msgs.dataset.listo = '1'; }
+      }).catch(function (x) { msgs.textContent = ''; msgs.appendChild(h('div', { class: 'vacio', text: x.message })); });
+    }
+    exportar.addEventListener('click', function () {
+      var campo = function (v) { v = String(v == null ? '' : v); return /[";\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+      var filas = [['Fecha', 'Nombre', 'Teléfono', 'Correo', 'Veterinaria o institución', 'Localidad', 'Primer mensaje', 'Mensajes']];
+      charlas.filter(function (c) { return c.nombre || c.telefono || c.email; }).forEach(function (c) {
+        filas.push([c.actualizado ? fechaCorta(c.actualizado) : '', c.nombre, c.telefono, c.email, c.empresa, c.localidad, c.primerMensaje, c.mensajes]);
+      });
+      var csv = '\ufeff' + filas.map(function (f) { return f.map(campo).join(';'); }).join('\r\n');
+      var url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+      var a = h('a', { href: url, download: 'contactos-web.csv' });
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+    });
+    sel.addEventListener('change', function () { actual = null; cont.classList.remove('abierta'); conv.textContent = ''; conv.appendChild(h('div', { class: 'vacio', text: 'Elegí una charla de la izquierda.' })); cargar(); });
+    buscar.addEventListener('input', pintarLista);
+    api('GET', '/api/bots').then(function (l) {
+      var conWeb = l.filter(function (b) { return b.chat_web; });
+      if (!conWeb.length) {
+        lista.appendChild(h('div', { class: 'vacio', text: 'Ningún bot tiene chat en la página web todavía.' }));
+        sel.hidden = true; buscar.hidden = true; exportar.hidden = true; return;
+      }
+      conWeb.forEach(function (b) { sel.appendChild(h('option', { value: b.id, text: b.nombre + (yo.rol === 'superadmin' ? ' · ' + b.empresa : '') })); });
+      cargar();
+      timer = setInterval(function () { cargar(); cargarMsgs(); }, 15000);
     });
   }
 

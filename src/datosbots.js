@@ -19,6 +19,31 @@ function columnaFecha(columnas) {
 }
 
 const ident = (n) => '"' + String(n).replace(/"/g, '""') + '"';
+const LIMITE_WEB = 300;
+
+// Clave del chat web (ej. "lara") → tabla de memoria "lara_web_memory". Solo letras, números y _.
+const claveWebValida = (c) => /^[a-z0-9_]{2,30}$/.test(String(c || ''));
+function tablaMemoriaWeb(clave) {
+  if (!claveWebValida(clave)) throw new Error('Clave de chat web inválida');
+  return clave + '_web_memory';
+}
+
+// Un mensaje de la memoria de n8n ({ type: 'human' | 'ai', data: { content } }) → { deMi, texto }.
+// A las respuestas del bot se les sacan las etiquetas internas ([[DATOS|...]], [[DERIVAR|...]]).
+function normalizarMensajeWeb(m) {
+  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return null; } }
+  if (!m || typeof m !== 'object') return null;
+  const tipo = m.type || m.data?.type;
+  if (tipo !== 'human' && tipo !== 'ai') return null;
+  let texto = typeof m.data?.content === 'string' ? m.data.content : typeof m.content === 'string' ? m.content : '';
+  if (tipo === 'ai') {
+    texto = texto.replace(/\[\[[\s\S]*?\]\]/g, ' ')
+      .replace(/\[(https?:\/\/[^\]\s]+)\]\(\1\)/g, '$1')
+      .replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n');
+  }
+  texto = texto.trim();
+  return texto ? { deMi: tipo === 'ai', texto } : null;
+}
 
 // consultar(sql, params) → filas. Se inyecta en las pruebas.
 function deConsultas(consultar) {
@@ -72,6 +97,44 @@ function deConsultas(consultar) {
       }));
     },
 
+    // ---------- Chat de la página web ----------
+    // web_contactos: una fila por charla de la web (la escribe el workflow de n8n), con los datos que dejó la persona.
+    // <clave>_web_memory: el historial que guarda la memoria del agente (session_id, message jsonb).
+    // Trae también las charlas viejas que están en la memoria pero no en web_contactos (sin fecha ni datos).
+    async webCharlas(clave) {
+      const tabla = tablaMemoriaWeb(clave);
+      const existe = await consultar(
+        `SELECT to_regclass($1) IS NOT NULL AS memoria, to_regclass('web_contactos') IS NOT NULL AS contactos`, [tabla]);
+      const { memoria, contactos } = existe[0] || {};
+      if (!memoria && !contactos) return [];
+      const conDatos = contactos ? await consultar(
+        `SELECT session_id, nombre, telefono, email, empresa, localidad, primer_mensaje, mensajes, creado, actualizado
+           FROM web_contactos WHERE bot = $1 AND session_id NOT LIKE 'mcp-session-%'
+          ORDER BY actualizado DESC LIMIT ${LIMITE_WEB}`, [clave]) : [];
+      const vistas = new Set(conDatos.map((f) => String(f.session_id)));
+      const viejas = memoria ? await consultar(
+        `SELECT session_id, count(*)::int AS n, max(id) AS ult FROM ${ident(tabla)}
+          WHERE session_id NOT LIKE 'mcp-session-%' GROUP BY session_id ORDER BY ult DESC LIMIT ${LIMITE_WEB}`, []) : [];
+      const fecha = (v) => (v ? new Date(v).toISOString() : null);
+      const txt = (v) => (v == null ? '' : String(v));
+      return conDatos.map((f) => ({
+        id: String(f.session_id), nombre: txt(f.nombre), telefono: txt(f.telefono), email: txt(f.email),
+        empresa: txt(f.empresa), localidad: txt(f.localidad), primerMensaje: txt(f.primer_mensaje),
+        mensajes: Number(f.mensajes) || 0, creado: fecha(f.creado), actualizado: fecha(f.actualizado),
+      })).concat(viejas.filter((f) => !vistas.has(String(f.session_id))).map((f) => ({
+        id: String(f.session_id), nombre: '', telefono: '', email: '', empresa: '', localidad: '', primerMensaje: '',
+        mensajes: Math.ceil(Number(f.n) / 2), creado: null, actualizado: null,
+      })));
+    },
+
+    async webMensajes(clave, sesion) {
+      const tabla = tablaMemoriaWeb(clave);
+      const ok = await consultar('SELECT to_regclass($1) IS NOT NULL AS ok', [tabla]);
+      if (!ok[0]?.ok) return [];
+      const filas = await consultar(`SELECT message FROM ${ident(tabla)} WHERE session_id = $1 ORDER BY id LIMIT 500`, [sesion]);
+      return filas.map((f) => normalizarMensajeWeb(f.message)).filter(Boolean);
+    },
+
     // A qué bot pertenece una gestión (para controlar permisos antes de cambiarle el estado).
     async instanciaDe(numero) {
       const c = await columnasGestiones();
@@ -91,4 +154,4 @@ function crear({ url = process.env.BOTS_PG_URL || process.env.PAUSAS_PG_URL, con
   return { ...deConsultas(async (sql, p) => (await pool.query(sql, p)).rows), cerrar: () => pool.end() };
 }
 
-module.exports = { crear, columnaFecha };
+module.exports = { crear, columnaFecha, claveWebValida, normalizarMensajeWeb };

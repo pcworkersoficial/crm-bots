@@ -239,6 +239,28 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     catch (e) { return falla(rep, 502, e.message); }
   });
 
+  // ---------- Chat de la página web (solo lectura: a la web no se le puede contestar después) ----------
+  function botWeb(req, rep) {
+    const b = botVisible(req, rep); if (!b) return null;
+    if (!b.chat_web || !D.claveWebValida(b.chat_web)) { falla(rep, 404, 'Este bot no tiene chat web'); return null; }
+    if (!datos || !datos.webCharlas) { falla(rep, 503, 'El panel no tiene acceso a la base de los bots (BOTS_PG_URL)'); return null; }
+    return b;
+  }
+
+  app.get('/api/bots/:id/web', async (req, rep) => {
+    const b = botWeb(req, rep); if (!b) return rep;
+    try { return await datos.webCharlas(b.chat_web); }
+    catch (e) { req.log.warn(e, 'chat web'); return falla(rep, 502, 'No pude leer las charlas de la web'); }
+  });
+
+  app.get('/api/bots/:id/web/:sesion', async (req, rep) => {
+    const b = botWeb(req, rep); if (!b) return rep;
+    const sesion = String(req.params.sesion || '');
+    if (!/^[\w.:-]{1,120}$/.test(sesion)) return falla(rep, 400, 'Charla inválida');
+    try { return { mensajes: await datos.webMensajes(b.chat_web, sesion) }; }
+    catch (e) { req.log.warn(e, 'chat web'); return falla(rep, 502, 'No pude leer la charla'); }
+  });
+
   app.post('/api/bots/:id/chats/:jid/enviar', async (req, rep) => {
     const b = botVisible(req, rep); if (!b) return rep;
     if (!jidValido(req.params.jid)) return falla(rep, 400, 'Chat inválido');

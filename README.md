@@ -21,6 +21,7 @@ Si el CRM se cae, los bots siguen andando.
   encabezado `X-CRM` obligatorio para cualquier cambio y CSP estricta.
 
 - Resumen (dashboard) de 7 o 30 días, gestiones y alertas: ver más abajo.
+- Chat web: las charlas del chat de la página web del bot (solo lectura) con los datos que dejó cada persona.
 
 ## Desarrollo
 
@@ -104,3 +105,16 @@ marcarlas como *abierta*, *en curso* o *resuelta*. El estado se guarda en el SQL
 
 La base de los bots se toma de `BOTS_PG_URL` o, si no está, de `PAUSAS_PG_URL` (es la misma).
 Cada cliente ve solo los bots de su empresa.
+
+## Chat web
+
+Los bots que también atienden en una página web (n8n Chat Trigger, por ejemplo Lara en herlam.com.ar) no pasan
+por Evolution, así que sus charlas se leen del Postgres de los bots (`BOTS_PG_URL`):
+
+- `web_contactos (bot, session_id, nombre, telefono, email, empresa, localidad, primer_mensaje, mensajes, creado, actualizado)`:
+  la escribe el workflow de n8n en cada mensaje. El bot le pide los datos a la persona y los anota con
+  `[[DATOS|nombre=...|telefono=...|email=...|empresa=...|localidad=...]]`, que el workflow saca antes de responder.
+- `<clave>_web_memory`: el historial de la memoria del agente.
+
+La columna `bots.chat_web` dice la clave (ej. `lara`). La pestaña **Chat web** es de solo lectura: a la web no se le
+puede contestar después. Desde ahí se descarga la lista de contactos en CSV.
