@@ -126,3 +126,25 @@ ficha de cada charla se le escribe a la persona:
 
 Lo que se le escribió queda anotado en `web_contactados` (SQLite del panel). También se descarga la lista de
 contactos en CSV.
+
+## Clientes: ficha del cliente y copiloto
+
+La pestaña **Clientes** junta a cada persona en una sola ficha: una persona por empresa, identificada por los
+últimos 10 dígitos de su teléfono. Se arma con lo que ya existe, sin tocar los bots:
+
+- las charlas de WhatsApp de los bots de la empresa (Evolution; en charlas `@lid` se usa el número real),
+- las charlas del chat web donde la persona dejó su teléfono (`web_contactos`),
+- las gestiones que el bot pasó a una persona (`bot_gestiones`), con su estado.
+
+En la ficha el equipo carga nombre, correo, empresa o institución, localidad, **etapa** (consulta, presupuesto,
+negociación, ganado, perdido), etiquetas y **notas internas**. Eso vive en el SQLite del panel (`contactos`,
+`contacto_notas`). También se llega a la ficha desde **Charlas** y desde **Gestiones** (botón *Ficha del cliente*).
+
+**Copiloto**: lee la historia de la persona con Gemini y devuelve un resumen, un termómetro (frío, tibio o caliente)
+con el motivo y el próximo paso sugerido. Nunca le manda nada al cliente y no da probabilidades en número.
+
+- Se analiza solo al abrir la ficha si hubo novedades y la charla quedó quieta 30 minutos; si no, con *Analizar ahora*.
+- Si nada cambió desde el último análisis, devuelve el guardado (`contacto_ia`) sin volver a llamar a Gemini.
+- Tope por empresa y por mes (`COPILOTO_TOPE_MES`, 500 por defecto), contado en `copiloto_uso`.
+- Necesita `GEMINI_API_KEY` en el `.env` (clave de Google AI Studio). Sin clave, el copiloto queda apagado y la ficha
+  anda igual. Modelo: `COPILOTO_MODELO` (por defecto `gemini-3.5-flash-lite`).
