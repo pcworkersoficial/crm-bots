@@ -151,3 +151,21 @@ con el motivo y el próximo paso sugerido. Nunca le manda nada al cliente y no d
 - Tope por empresa y por mes (`COPILOTO_TOPE_MES`, 500 por defecto), contado en `copiloto_uso`.
 - Necesita `GEMINI_API_KEY` en el `.env` (clave de Google AI Studio). Sin clave, el copiloto queda apagado y la ficha
   anda igual. Modelo: `COPILOTO_MODELO` (por defecto `gemini-3.5-flash-lite`).
+
+## Reconectar el WhatsApp de un bot
+
+En **Administrar → Conexión de WhatsApp** se ve el estado de cada bot (también Lara y Mateo, que no son de la
+fábrica). Si uno se desvinculó, *Reconectar* ofrece dos formas: el **QR** o un **código de vinculación** que se
+pide con el número de la propia instancia (`GET /instance/connect/<instancia>?number=...`; uno por minuto).
+Lo ven el administrador general y el administrador de la empresa dueña del bot. Nunca desconecta, borra ni
+recrea la instancia, y si el WhatsApp está conectado no genera nada.
+
+## Números del equipo
+
+En **Administrar → Números del equipo** cada administrador carga los WhatsApp del dueño, empleados y de prueba
+de su empresa (el administrador general puede cargar uno que valga para todas). Esas charlas, y las de los
+números de los propios bots (que se leen solos de Evolution), no aparecen en Clientes y el copiloto no las
+analiza. También desde la consola: `node src/cli.js equipo-agregar NUMERO "NOMBRE" [EMPRESA]`.
+
+El copiloto trata siempre al contacto como una persona: no dice que es un bot salvo evidencia clara, y con
+menos de 3 mensajes del cliente el panel saca cualquier oración que lo afirme.

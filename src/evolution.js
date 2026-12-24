@@ -45,7 +45,10 @@ function cliente({ url = process.env.EVOLUTION_URL, apikey = process.env.EVOLUTI
       instanceName: inst, integration: 'WHATSAPP-BAILEYS', qrcode: true, groupsIgnore: true, rejectCall: false,
       webhook: { url: webhookUrl, byEvents: false, base64: false, events: ['MESSAGES_UPSERT'] },
     }),
-    conectar: (inst) => llamar('GET', `/instance/connect/${enc(inst)}`),
+    // Pide el QR (o, con número, el código de vinculación). Nunca desconecta ni borra la instancia.
+    conectar: (inst, numero) => llamar('GET', `/instance/connect/${enc(inst)}` + (numero ? `?number=${enc(numero)}` : '')),
+    // Datos de las instancias (sirve para saber el número de WhatsApp de cada bot).
+    instancias: (inst) => llamar('GET', '/instance/fetchInstances' + (inst ? `?instanceName=${enc(inst)}` : '')),
     async borrarInstancia(inst) {
       try { await llamar('DELETE', `/instance/logout/${enc(inst)}`); } catch { /* puede no estar conectada */ }
       return llamar('DELETE', `/instance/delete/${enc(inst)}`);
@@ -111,4 +114,19 @@ function normalizarMensajes(resp) {
   return { mensajes, paginas: total };
 }
 
-module.exports = { cliente, normalizarChats, normalizarMensajes, textoDeMensaje };
+// Número de WhatsApp de cada instancia: { nombre → dígitos }. Evolution v2 usa name/ownerJid;
+// las versiones viejas mandan { instance: { instanceName, owner } }.
+function numerosDeInstancias(resp) {
+  const arr = Array.isArray(resp) ? resp : resp ? [resp] : [];
+  const mapa = new Map();
+  for (const x of arr) {
+    const i = x?.instance && typeof x.instance === 'object' ? { ...x, ...x.instance } : x || {};
+    const nombre = i.name || i.instanceName;
+    const jid = i.ownerJid || i.owner || i.number || '';
+    const numero = String(jid).split('@')[0].split(':')[0].replace(/\D/g, '');
+    if (nombre && numero.length >= 10) mapa.set(String(nombre), numero);
+  }
+  return mapa;
+}
+
+module.exports = { cliente, normalizarChats, normalizarMensajes, textoDeMensaje, numerosDeInstancias };

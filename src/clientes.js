@@ -192,6 +192,16 @@ function transcripcion(items, maxCaracteres = 14000) {
   return out;
 }
 
+// Cuántos mensajes escribió la persona (WhatsApp y web). Con pocos mensajes no hay cómo saber si es un bot.
+function mensajesDelCliente(items) {
+  let n = 0;
+  for (const i of items) {
+    if (i.tipo === 'wa' && !i.deMi) n += 1;
+    else if (i.tipo === 'web') n += (i.mensajes || []).filter((m) => !m.deMi).length;
+  }
+  return n;
+}
+
 // Para la lista de Clientes: lo justo para mostrar y filtrar.
 function resumenPersona(p, c, ia) {
   const abiertas = p.gestiones.filter((g) => g.estado !== 'resuelta').length;
@@ -208,5 +218,5 @@ function resumenPersona(p, c, ia) {
 
 module.exports = {
   ETAPAS, tel10, telValido, recolectar, contacto, asegurarContacto, validarDatos, guardarDatos, notas,
-  lineaDeTiempo, ultimaActividad, transcripcion, resumenPersona, msSqlite,
+  lineaDeTiempo, ultimaActividad, transcripcion, mensajesDelCliente, resumenPersona, msSqlite,
 };

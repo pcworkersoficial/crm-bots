@@ -136,6 +136,17 @@ const MIGRACIONES = [
      analisis INTEGER NOT NULL DEFAULT 0,
      PRIMARY KEY (empresa_id, mes)
    );`,
+  // Números del equipo: el copiloto no los analiza y no aparecen como clientes.
+  // empresa_id NULL = vale para todas las empresas (lo carga el administrador general).
+  `CREATE TABLE numeros_equipo (
+     id INTEGER PRIMARY KEY,
+     empresa_id INTEGER REFERENCES empresas(id) ON DELETE CASCADE,
+     tel TEXT NOT NULL,
+     nombre TEXT,
+     por TEXT,
+     creado TEXT NOT NULL DEFAULT (datetime('now'))
+   );
+   CREATE UNIQUE INDEX numeros_equipo_unico ON numeros_equipo (IFNULL(empresa_id, 0), tel);`,
 ];
 
 function migrar(db) {
