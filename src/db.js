@@ -94,6 +94,48 @@ const MIGRACIONES = [
      cuando TEXT NOT NULL DEFAULT (datetime('now')),
      PRIMARY KEY (bot_id, sesion, canal)
    );`,
+  // Ficha del cliente: una persona por empresa, identificada por los últimos 10 dígitos de su teléfono
+  // (une WhatsApp, chat web y gestiones). Solo se guarda lo que carga el equipo: lo demás se lee de los bots.
+  // contacto_ia: el último análisis del copiloto (huella = hash de lo que se le mandó, para no repetirlo).
+  `CREATE TABLE contactos (
+     id INTEGER PRIMARY KEY,
+     empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+     tel TEXT NOT NULL,
+     nombre TEXT,
+     email TEXT,
+     organizacion TEXT,
+     localidad TEXT,
+     etapa TEXT,
+     etiquetas TEXT NOT NULL DEFAULT '[]',
+     actualizado_por TEXT,
+     creado TEXT NOT NULL DEFAULT (datetime('now')),
+     actualizado TEXT NOT NULL DEFAULT (datetime('now')),
+     UNIQUE (empresa_id, tel)
+   );
+   CREATE TABLE contacto_notas (
+     id INTEGER PRIMARY KEY,
+     contacto_id INTEGER NOT NULL REFERENCES contactos(id) ON DELETE CASCADE,
+     texto TEXT NOT NULL,
+     por TEXT,
+     usuario_id INTEGER,
+     creada TEXT NOT NULL DEFAULT (datetime('now'))
+   );
+   CREATE TABLE contacto_ia (
+     contacto_id INTEGER PRIMARY KEY REFERENCES contactos(id) ON DELETE CASCADE,
+     huella TEXT NOT NULL,
+     resumen TEXT NOT NULL,
+     termometro TEXT NOT NULL CHECK (termometro IN ('frio','tibio','caliente')),
+     motivo TEXT NOT NULL,
+     proximo_paso TEXT NOT NULL,
+     modelo TEXT,
+     creado TEXT NOT NULL DEFAULT (datetime('now'))
+   );
+   CREATE TABLE copiloto_uso (
+     empresa_id INTEGER NOT NULL,
+     mes TEXT NOT NULL,
+     analisis INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (empresa_id, mes)
+   );`,
 ];
 
 function migrar(db) {

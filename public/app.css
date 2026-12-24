@@ -221,3 +221,53 @@ select.estado-gestion.resuelta{border-color:rgba(74,222,128,.6)}
 .escribir-wa input{max-width:260px}
 .escribir-wa textarea{width:100%;resize:vertical}
 .fila-botones{display:flex;gap:8px;flex-wrap:wrap}
+
+/* Clientes: ficha del cliente y copiloto */
+.cli-filtros{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.cli-filtros select{padding:8px 10px;font-size:13px}
+.cli-aviso:empty{display:none}
+.cli-aviso{margin:0}
+.cli-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.cli-chips .tag{font-size:11px;padding:1px 7px}
+.tag.canal{color:var(--texto)}
+.tag.etiqueta{border-style:dashed}
+.termo{display:inline-block;font-size:12px;font-weight:600;padding:2px 9px;border-radius:99px;border:1px solid}
+.termo.caliente{color:#FCA5A5;border-color:rgba(248,113,113,.6);background:rgba(248,113,113,.12)}
+.termo.tibio{color:#FCD34D;border-color:rgba(245,158,11,.6);background:rgba(245,158,11,.12)}
+.termo.frio{color:#93C5FD;border-color:rgba(56,189,248,.5);background:rgba(56,189,248,.1)}
+.cli-panel{overflow:hidden}
+.cli-canales{display:flex;gap:6px;flex-wrap:wrap}
+.cli-cuerpo{flex:1;overflow-y:auto;padding:14px 16px}
+.cli-grid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;align-items:start}
+.cli-col{display:flex;flex-direction:column;gap:14px;min-width:0}
+.cli-card{background:var(--panel);border:1px solid var(--borde);border-radius:14px;padding:14px}
+.cli-card-cab{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.cli-card-cab h4{margin:0;font-size:14px;text-transform:uppercase;letter-spacing:.04em;color:var(--suave)}
+.cli-card-cab .espacio{flex:1}
+.cli-ia p{margin:6px 0}
+.cli-ia .cli-motivo{font-weight:600}
+.cli-ia.cargando-ia{opacity:.6}
+.cli-paso{background:var(--panel2);border:1px solid rgba(56,189,248,.35);border-radius:10px;padding:10px 12px;margin:10px 0}
+.cli-paso small{display:block;font-size:12px;color:var(--acento);margin-bottom:2px}
+.cli-ia-estado:empty{display:none}
+.nota.chica{font-size:12px}
+.cli-datos .campo{margin:0 0 8px}
+.cli-datos input,.cli-datos select{padding:8px 10px;font-size:14px}
+.cli-card textarea{resize:vertical}
+.cli-card .fila-botones{margin-top:8px}
+.cli-nota{border-top:1px solid var(--borde);padding:8px 0;position:relative}
+.cli-nota p{margin:0 0 4px;white-space:pre-wrap}
+.cli-nota .borrar{position:absolute;right:0;top:6px;padding:2px 8px;font-size:12px}
+.cli-linea{display:flex;flex-direction:column;gap:8px;max-height:560px;overflow-y:auto;padding-right:4px}
+.cli-dia{align-self:center;font-size:12px;color:var(--suave);background:var(--panel2);border:1px solid var(--borde);border-radius:99px;padding:2px 10px;margin:6px 0;text-transform:capitalize}
+.cli-ev{border:1px solid var(--borde);border-radius:12px;padding:10px 12px;background:var(--panel2)}
+.cli-ev p{margin:6px 0;font-size:14px}
+.cli-ev.gestion-ev{border-color:rgba(245,158,11,.5)}
+.cli-ev.nota-ev{border-color:rgba(246,199,107,.45);background:rgba(246,199,107,.07)}
+.cli-ev.nota-ev small{color:#f6c76b}
+.cli-ev.web summary{cursor:pointer;font-size:14px;color:var(--suave)}
+.cli-ev.web[open]{display:flex;flex-direction:column;gap:8px}
+.cli-ev.web .msg{background:var(--panel)}
+.cli-ev.web .msg.mio{background:#12406b}
+@media (max-width:1100px){.cli-grid{grid-template-columns:1fr}}
+@media (max-width:760px){.cli-cuerpo{padding:10px}.cli-panel .cab{flex-wrap:wrap}}

@@ -16,6 +16,8 @@ const alertas = require('./alertas');
 const PU = require('./push');
 const AV = require('./avisos');
 const T = require('./telefonos');
+const C = require('./clientes');
+const CP = require('./copiloto');
 
 function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos, fetchFn = fetch, webpush } = {}) {
   pausas = pausas || P.crear({ db });
@@ -90,7 +92,10 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     return { ok: true };
   });
 
-  app.get('/api/yo', async (req) => req.usuario);
+  // La pestaña Clientes arranca solo para el administrador general (se prueba con Mateo antes de abrírsela
+  // a las empresas). CLIENTES_PARA_TODOS=1 la abre a todos los usuarios.
+  const clientesVisible = (u) => u?.rol === 'superadmin' || process.env.CLIENTES_PARA_TODOS === '1';
+  app.get('/api/yo', async (req) => ({ ...req.usuario, clientes: clientesVisible(req.usuario) }));
 
   app.post('/api/cambiar-clave', async (req, rep) => {
     const { actual, nueva } = req.body || {};
@@ -547,7 +552,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
           // Las pendientes se ven siempre; las resueltas, solo las del período.
           if (g.estado === 'resuelta' && g.creado && Date.parse(g.creado) < desde) continue;
           if (estado && g.estado !== estado) continue;
-          lista.push({ ...g, bot: { id: b.id, nombre: b.nombre, empresa: b.empresa } });
+          lista.push({ ...g, bot: { id: b.id, nombre: b.nombre, empresa: b.empresa, empresa_id: b.empresa_id } });
         }
       } catch (e) { req.log.warn(e, 'gestiones'); errores.push(b.nombre); }
     }));
@@ -567,6 +572,174 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     if (!b || !A.puedeVerEmpresa(req.usuario, b.empresa_id)) return falla(rep, 404, 'No existe esa gestión');
     G.guardarEstado(db, numero, estado, req.usuario.nombre);
     return { ok: true, numero, estado };
+  });
+
+  // ---------- Clientes: ficha de cada persona y copiloto con IA ----------
+  // Una persona = empresa + últimos 10 dígitos del teléfono. Se arma con lo que ya guardan Evolution y la base
+  // de los bots; en el SQLite del panel solo va lo que carga el equipo (datos, etapa, etiquetas, notas) y el análisis.
+  const botsDeEmpresa = (empresaId) => db.prepare(`SELECT b.*, e.nombre AS empresa FROM bots b JOIN empresas e ON e.id = b.empresa_id
+                                                   WHERE b.empresa_id = ? ORDER BY b.nombre`).all(empresaId);
+  const iaDe = (contactoId) => (contactoId ? db.prepare('SELECT * FROM contacto_ia WHERE contacto_id = ?').get(contactoId) || null : null);
+  const logDe = (req) => (e, m) => req.log.warn(e, m);
+  app.addHook('preHandler', async (req, rep) => {
+    if (req.url.startsWith('/api/clientes') && req.usuario && !clientesVisible(req.usuario)) {
+      return rep.code(403).send({ error: 'La ficha del cliente todavía no está habilitada para tu empresa' });
+    }
+  });
+
+  app.get('/api/clientes', async (req) => {
+    let bots = botsVisibles(req.usuario);
+    const botId = Number(req.query.bot) || 0;
+    if (botId) bots = bots.filter((b) => b.id === botId);
+    const { personas, errores } = await C.recolectar({ db, bots, evolution, datos, log: logDe(req) });
+    const lista = [...personas.values()].map((p) => {
+      const c = C.contacto(db, p.empresaId, p.tel);
+      return C.resumenPersona(p, c, c && iaDe(c.id));
+    });
+    // Fichas cargadas a mano cuya charla ya no aparece en los bots (por ejemplo, muy vieja).
+    if (!botId) {
+      const empresas = [...new Set(bots.map((b) => b.empresa_id))];
+      const nombres = new Map(bots.map((b) => [b.empresa_id, b.empresa]));
+      for (const e of empresas) {
+        for (const c of db.prepare('SELECT * FROM contactos WHERE empresa_id = ?').all(e)) {
+          if (personas.has(e + ':' + c.tel)) continue;
+          const vacia = { empresaId: e, empresa: nombres.get(e), tel: c.tel, numero: '', nombre: '', ultimo: null, ultimoTexto: '',
+            ultimoDeMi: false, canales: new Set(), bots: new Map(), gestiones: [] };
+          lista.push(C.resumenPersona(vacia, C.contacto(db, e, c.tel), iaDe(c.id)));
+        }
+      }
+    }
+    lista.sort((a, b) => (b.ultimo || 0) - (a.ultimo || 0));
+    return { clientes: lista.slice(0, 600), errores, etapas: C.ETAPAS };
+  });
+
+  // Valida empresa y teléfono de la ruta. Devuelve { empresa, tel } o null (y ya contestó el error).
+  function clienteDeRuta(req, rep) {
+    const empresaId = Number(req.params.empresa);
+    const tel = String(req.params.tel || '');
+    if (!C.telValido(tel)) { falla(rep, 400, 'Teléfono inválido'); return null; }
+    const empresa = empresaId && db.prepare('SELECT * FROM empresas WHERE id = ?').get(empresaId);
+    if (!empresa || !A.puedeVerEmpresa(req.usuario, empresaId)) { falla(rep, 404, 'No existe ese cliente'); return null; }
+    return { empresa, tel };
+  }
+
+  async function armarFicha(req, rep) {
+    const r = clienteDeRuta(req, rep); if (!r) return null;
+    const { empresa, tel } = r;
+    const bots = botsDeEmpresa(empresa.id);
+    const { personas, errores } = await C.recolectar({ db, bots, evolution, datos, log: logDe(req), soloTel: tel });
+    const c = C.contacto(db, empresa.id, tel);
+    let p = personas.get(empresa.id + ':' + tel);
+    if (!p && !c) { falla(rep, 404, 'No encontré charlas ni gestiones de ese número'); return null; }
+    if (!p) {
+      p = { empresaId: empresa.id, empresa: empresa.nombre, tel, numero: '', nombre: '', ultimo: null, ultimoTexto: '',
+        ultimoDeMi: false, canales: new Set(), bots: new Map(), chats: [], web: [], gestiones: [] };
+    }
+    // Gestión sin la charla a la vista (la lista de Evolution trae las últimas): se busca la charla por el número.
+    if (!p.chats.length) {
+      const vistos = new Set();
+      for (const g of p.gestiones) {
+        const b = bots.find((x) => x.id === g.botId);
+        const num = String(g.telefono || '').replace(/\D/g, '');
+        if (!b || num.length < 11 || vistos.has(b.id)) continue;
+        vistos.add(b.id);
+        p.chats.push({ botId: b.id, bot: b.nombre, instancia: b.instancia, jid: num + '@s.whatsapp.net', ts: null });
+      }
+    }
+    const { items, avisos } = await C.lineaDeTiempo(p, { evolution, datos, db, contactoId: c && c.id, log: logDe(req) });
+    if (items.some((i) => i.tipo === 'wa')) p.canales.add('whatsapp');
+    return { empresa, tel, p, c, bots, items, avisos: errores.map((e) => 'No pude leer ' + e + '.').concat(avisos) };
+  }
+
+  const vistaIa = (ia, items) => (ia ? {
+    resumen: ia.resumen, termometro: ia.termometro, motivo: ia.motivo, proximoPaso: ia.proximo_paso, modelo: ia.modelo,
+    creado: ia.creado, vigente: ia.huella === CP.huella(C.transcripcion(items)),
+  } : null);
+
+  app.get('/api/clientes/:empresa/:tel', async (req, rep) => {
+    const f = await armarFicha(req, rep); if (!f) return rep;
+    const { p, c } = f;
+    const web = [...p.web].sort((a, b) => String(b.actualizado || '').localeCompare(String(a.actualizado || '')));
+    const deWeb = (k) => (web.find((w) => w[k]) || {})[k] || '';
+    const cfg = CP.config();
+    return {
+      empresaId: f.empresa.id, empresa: f.empresa.nombre, tel: f.tel, numero: p.numero,
+      contacto: {
+        nombre: c?.nombre || '', email: c?.email || '', organizacion: c?.organizacion || '', localidad: c?.localidad || '',
+        etapa: c?.etapa || null, etiquetas: c?.etiquetas || [], actualizado: c?.actualizado || null, actualizadoPor: c?.actualizado_por || null,
+      },
+      // Lo que se sabe sin que nadie lo cargue: sirve de sugerencia en el formulario.
+      detectado: { nombre: p.nombre || deWeb('nombre'), email: deWeb('email'), organizacion: deWeb('empresa'), localidad: deWeb('localidad') },
+      canales: [...p.canales],
+      chats: p.chats.map((x) => ({ botId: x.botId, bot: x.bot, jid: x.jid })),
+      linea: f.items,
+      ultimaActividad: C.ultimaActividad(f.items),
+      avisos: f.avisos,
+      etapas: C.ETAPAS,
+      ia: vistaIa(iaDe(c && c.id), f.items),
+      copiloto: { activo: Boolean(cfg.clave), tope: cfg.tope, usados: CP.usados(db, f.empresa.id) },
+    };
+  });
+
+  app.patch('/api/clientes/:empresa/:tel', async (req, rep) => {
+    const r = clienteDeRuta(req, rep); if (!r) return rep;
+    const v = C.validarDatos(req.body || {});
+    if (v.error) return falla(rep, 400, v.error);
+    C.guardarDatos(db, r.empresa.id, r.tel, v.campos, req.usuario.nombre);
+    return { ok: true, contacto: C.contacto(db, r.empresa.id, r.tel) };
+  });
+
+  app.post('/api/clientes/:empresa/:tel/notas', async (req, rep) => {
+    const r = clienteDeRuta(req, rep); if (!r) return rep;
+    const texto = String(req.body?.texto || '').trim();
+    if (!texto || texto.length > 2000) return falla(rep, 400, 'Escribí la nota (hasta 2000 caracteres)');
+    const id = C.asegurarContacto(db, r.empresa.id, r.tel);
+    const n = db.prepare('INSERT INTO contacto_notas (contacto_id, texto, por, usuario_id) VALUES (?, ?, ?, ?)')
+      .run(id, texto, req.usuario.nombre, req.usuario.id);
+    return { id: n.lastInsertRowid };
+  });
+
+  app.delete('/api/clientes/:empresa/:tel/notas/:nota', async (req, rep) => {
+    const r = clienteDeRuta(req, rep); if (!r) return rep;
+    const n = db.prepare(`SELECT n.* FROM contacto_notas n JOIN contactos c ON c.id = n.contacto_id
+                           WHERE n.id = ? AND c.empresa_id = ? AND c.tel = ?`).get(req.params.nota, r.empresa.id, r.tel);
+    if (!n) return falla(rep, 404, 'No existe esa nota');
+    const esAdmin = ['superadmin', 'admin'].includes(req.usuario.rol);
+    if (n.usuario_id !== req.usuario.id && !esAdmin) return falla(rep, 403, 'Solo quien escribió la nota (o un administrador) la puede borrar');
+    db.prepare('DELETE FROM contacto_notas WHERE id = ?').run(n.id);
+    return { ok: true };
+  });
+
+  // Copiloto: analiza la historia con Gemini. Si nada cambió desde el último análisis, devuelve el guardado sin gastar.
+  app.post('/api/clientes/:empresa/:tel/copiloto', async (req, rep) => {
+    const cfg = CP.config();
+    if (!cfg.clave) return falla(rep, 400, 'El copiloto todavía no está activado (falta la clave de Gemini del panel)');
+    const f = await armarFicha(req, rep); if (!f) return rep;
+    const historia = C.transcripcion(f.items);
+    if (!f.items.some((i) => i.tipo !== 'nota')) return falla(rep, 400, 'Todavía no hay charla para analizar');
+    const huella = CP.huella(historia);
+    const id = C.asegurarContacto(db, f.empresa.id, f.tel);
+    const previo = iaDe(id);
+    if (previo && previo.huella === huella) return { ia: vistaIa(previo, f.items), repetido: true };
+    if (CP.usados(db, f.empresa.id) >= cfg.tope) return falla(rep, 429, `Este mes ya se usaron los ${cfg.tope} análisis del copiloto de ${f.empresa.nombre}`);
+    const c = C.contacto(db, f.empresa.id, f.tel);
+    const contexto = [
+      `Datos cargados por el equipo: nombre ${c?.nombre || f.p.nombre || 'sin cargar'}`,
+      c?.organizacion ? `organización ${c.organizacion}` : null,
+      c?.localidad ? `localidad ${c.localidad}` : null,
+      c?.etapa ? `etapa ${c.etapa}` : null,
+      c?.etiquetas?.length ? `etiquetas ${c.etiquetas.join(', ')}` : null,
+    ].filter(Boolean).join('; ') + '.';
+    const negocio = f.empresa.nombre + (f.bots.length ? ` (bots: ${f.bots.map((b) => b.nombre).join(', ')})` : '');
+    let r;
+    try { r = await CP.analizar({ historia, contexto, negocio, fetchFn, cfg }); }
+    catch (e) { req.log.warn(e, 'copiloto'); return falla(rep, 502, e.message); }
+    CP.sumarUso(db, f.empresa.id);
+    db.prepare(`INSERT INTO contacto_ia (contacto_id, huella, resumen, termometro, motivo, proximo_paso, modelo) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (contacto_id) DO UPDATE SET huella = excluded.huella, resumen = excluded.resumen, termometro = excluded.termometro,
+                  motivo = excluded.motivo, proximo_paso = excluded.proximo_paso, modelo = excluded.modelo, creado = datetime('now')`)
+      .run(id, huella, r.resumen, r.termometro, r.motivo, r.proximo_paso, r.modelo);
+    return { ia: vistaIa(iaDe(id), f.items) };
   });
 
   // Alertas para el administrador general (fallas de n8n en las últimas 24 h).

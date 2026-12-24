@@ -111,10 +111,9 @@ test('migración: los bots que se llaman Lara quedan con chat web', () => {
   const archivo = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'crm-')), 'crm.db');
   // Base "vieja": todas las migraciones menos la última, con Lara ya cargada.
   const db1 = abrir(archivo);
-  // La de chat_web es la anteúltima (la última crea web_contactados).
-  const ultima = db1.prepare('SELECT max(n) AS n FROM migraciones').get().n;
-  db1.prepare('DELETE FROM migraciones WHERE n >= ?').run(ultima - 1);
-  db1.exec('DROP TABLE web_contactados');
+  // La de chat_web es la número 6; después vienen web_contactados (7) y la ficha del cliente (8).
+  db1.prepare('DELETE FROM migraciones WHERE n >= 6').run();
+  db1.exec('DROP TABLE web_contactados; DROP TABLE contacto_notas; DROP TABLE contacto_ia; DROP TABLE contactos; DROP TABLE copiloto_uso');
   db1.prepare("INSERT INTO empresas (id, nombre) VALUES (1, 'Herlam')").run();
   db1.prepare("INSERT INTO bots (empresa_id, nombre, instancia) VALUES (1, 'Lara', 'herlam'), (1, 'Otro', 'otro')").run();
   db1.exec('ALTER TABLE bots DROP COLUMN chat_web');

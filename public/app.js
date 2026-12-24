@@ -5,6 +5,7 @@
   var yo = null;
   var vista = 'resumen';
   var abrirLuego = null; // {bot, jid}: charla a abrir al entrar a la bandeja
+  var fichaLuego = null; // {empresa, tel}: ficha a abrir al entrar a Clientes
   var timer = null;
   var pedidoInstalar = null; // evento de Chrome/Edge para instalar el panel como app
 
@@ -154,7 +155,7 @@
     app.appendChild(barra());
     var main = h('main');
     app.appendChild(main);
-    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else resumen(main);
+    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else if (vista === 'clientes') clientes(main); else resumen(main);
   }
 
   function login() {
@@ -204,7 +205,7 @@
     var esAdmin = yo.rol === 'superadmin' || yo.rol === 'admin';
     return h('header', { class: 'top' }, [
       h('b', { text: 'CRM' }),
-      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
+      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), yo.clientes ? tab('clientes', 'Clientes') : null, tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         crearBotonInstalar(),
@@ -270,6 +271,8 @@
       conv.appendChild(h('div', { class: 'cab' }, [
         h('button', { class: 'btn sec volver', text: '←', 'aria-label': 'Volver', on: { click: function () { cont.classList.remove('abierta'); actual = null; } } }),
         h('div', { class: 'quien' }, [h('b', { text: c.nombre || ('+' + c.numero) }), h('div', { class: 'estado', text: '+' + c.numero })]),
+        botonFicha((bots.filter(function (x) { return String(x.id) === sel.value; })[0] || {}).empresa_id,
+          c.numeroReal || (/@s\.whatsapp\.net$/.test(c.jid) ? c.numero : '')),
         cajaPausa,
       ]));
       var rutaPausa = function () { return '/api/bots/' + sel.value + '/chats/' + encodeURIComponent(c.jid) + '/pausa'; };
@@ -522,6 +525,292 @@
       cargar();
       timer = setInterval(function () { cargar(); cargarMsgs(); }, 15000);
     });
+  }
+
+  // ---------- Clientes: ficha de cada persona y copiloto ----------
+  // Una persona por empresa y teléfono: junta sus charlas de WhatsApp, del chat web y sus gestiones.
+  var ETAPAS_NOMBRE = { consulta: 'Consulta', presupuesto: 'Presupuesto', negociacion: 'Negociación', ganado: 'Ganado', perdido: 'Perdido' };
+  var TERMO_NOMBRE = { frio: 'Frío', tibio: 'Tibio', caliente: 'Caliente' };
+  var COPILOTO_QUIETO_MS = 30 * 60000; // analiza solo si la charla quedó quieta media hora
+  function pildoraTermo(t) { return t ? h('span', { class: 'termo ' + t, text: TERMO_NOMBRE[t] || t }) : null; }
+  function botonFicha(empresaId, telefono, clase) {
+    var d = String(telefono || '').replace(/\D/g, '');
+    if (!yo.clientes || !empresaId || d.length < 10) return null;
+    return h('button', { class: 'btn sec chico' + (clase ? ' ' + clase : ''), text: 'Ficha del cliente', on: { click: function () {
+      fichaLuego = { empresa: Number(empresaId), tel: d.slice(-10) }; vista = 'clientes'; pintar();
+    } } });
+  }
+
+  function clientes(main) {
+    var cont = h('div', { class: 'bandeja' });
+    main.appendChild(cont);
+    var sel = h('select', { 'aria-label': 'Bot' }, [h('option', { value: '', text: 'Todos los bots' })]);
+    var buscar = h('input', { type: 'search', placeholder: 'Buscar por nombre, número o etiqueta' });
+    var selEtapa = h('select', { 'aria-label': 'Etapa' }, [h('option', { value: '', text: 'Todas las etapas' })]
+      .concat(Object.keys(ETAPAS_NOMBRE).map(function (k) { return h('option', { value: k, text: ETAPAS_NOMBRE[k] }); }))
+      .concat([h('option', { value: '-', text: 'Sin etapa' })]));
+    var selTermo = h('select', { 'aria-label': 'Termómetro' }, [h('option', { value: '', text: 'Cualquier termómetro' })]
+      .concat(['caliente', 'tibio', 'frio'].map(function (k) { return h('option', { value: k, text: TERMO_NOMBRE[k] }); }))
+      .concat([h('option', { value: '-', text: 'Sin analizar' })]));
+    var aviso = h('p', { class: 'nota alerta cli-aviso' });
+    var lista = h('div', { class: 'chats' }, [h('p', { class: 'cargando', text: 'Cargando…' })]);
+    var panel = h('section', { class: 'conv cli-panel' }, [h('div', { class: 'vacio', text: 'Elegí un cliente de la izquierda.' })]);
+    cont.appendChild(h('aside', { class: 'lista' }, [h('div', { class: 'cab' }, [sel, buscar, h('div', { class: 'cli-filtros' }, [selEtapa, selTermo]), aviso]), lista]));
+    cont.appendChild(panel);
+    var todos = [], actual = null;
+
+    function clave(c) { return c.empresaId + ':' + c.tel; }
+    function cargar() {
+      api('GET', '/api/clientes' + (sel.value ? '?bot=' + sel.value : '')).then(function (r) {
+        todos = r.clientes;
+        aviso.textContent = r.errores && r.errores.length ? 'No pude leer: ' + r.errores.join(', ') : '';
+        pintarLista();
+      }).catch(function (x) { lista.textContent = ''; lista.appendChild(h('div', { class: 'vacio', text: x.message })); });
+    }
+    function pintarLista() {
+      var q = buscar.value.trim().toLowerCase();
+      var et = selEtapa.value, te = selTermo.value;
+      lista.textContent = '';
+      var f = todos.filter(function (c) {
+        if (et && (et === '-' ? c.etapa : c.etapa !== et)) return false;
+        if (te && (te === '-' ? c.termometro : c.termometro !== te)) return false;
+        return !q || [c.nombre, c.numero, c.tel, (c.etiquetas || []).join(' '), c.ultimoTexto].join(' ').toLowerCase().indexOf(q) > -1;
+      });
+      if (!f.length) { lista.appendChild(h('div', { class: 'vacio', text: todos.length ? 'Nadie con ese filtro.' : 'Todavía no hay clientes con teléfono.' })); return; }
+      f.forEach(function (c) {
+        var chips = [pildoraTermo(c.termometro), c.etapa ? h('span', { class: 'tag', text: ETAPAS_NOMBRE[c.etapa] || c.etapa }) : null]
+          .concat(c.canales.map(function (k) { return h('span', { class: 'tag canal', text: k === 'web' ? 'Web' : 'WhatsApp' }); }))
+          .concat(c.gestionesAbiertas ? [h('span', { class: 'tag pausa', text: c.gestionesAbiertas + (c.gestionesAbiertas > 1 ? ' gestiones abiertas' : ' gestión abierta') })] : [])
+          .concat((c.etiquetas || []).slice(0, 3).map(function (e) { return h('span', { class: 'tag etiqueta', text: '#' + e }); }));
+        lista.appendChild(h('button', { class: 'chat' + (actual && clave(actual) === clave(c) ? ' on' : ''), on: { click: function () { abrir(c); } } }, [
+          h('div', { class: 'n' }, [h('span', { text: c.nombre || ('+' + (c.numero || c.tel)) }), h('small', { text: c.ultimo ? hace(Math.floor(c.ultimo / 1000)) : '' })]),
+          c.ultimoTexto ? h('div', { class: 'u', text: (c.ultimoDeMi ? 'Bot/equipo: ' : '') + c.ultimoTexto }) : null,
+          h('div', { class: 'cli-chips' }, chips),
+          yo.rol === 'superadmin' ? h('small', { class: 'nota', text: c.empresa + (c.bots.length ? ' · ' + c.bots.join(', ') : '') }) : null,
+        ]));
+      });
+    }
+    function abrir(c) {
+      actual = c; cont.classList.add('abierta'); pintarLista();
+      fichaCliente(panel, c.empresaId, c.tel, {
+        volver: function () { cont.classList.remove('abierta'); actual = null; pintarLista(); },
+        alCambiar: function (cambios) { Object.keys(cambios).forEach(function (k) { c[k] = cambios[k]; }); pintarLista(); },
+      });
+    }
+
+    [sel].forEach(function (x) { x.addEventListener('change', function () { cargar(); }); });
+    [selEtapa, selTermo].forEach(function (x) { x.addEventListener('change', pintarLista); });
+    buscar.addEventListener('input', pintarLista);
+    api('GET', '/api/bots').then(function (l) {
+      l.forEach(function (b) { sel.appendChild(h('option', { value: b.id, text: b.nombre + (yo.rol === 'superadmin' ? ' · ' + b.empresa : '') })); });
+    }).catch(function () {});
+    var pedido = fichaLuego; fichaLuego = null;
+    if (pedido) {
+      cont.classList.add('abierta');
+      actual = { empresaId: pedido.empresa, tel: pedido.tel };
+      fichaCliente(panel, pedido.empresa, pedido.tel, {
+        volver: function () { cont.classList.remove('abierta'); actual = null; pintarLista(); },
+        alCambiar: function () { cargar(); },
+      });
+    }
+    cargar();
+  }
+
+  // La ficha en sí: copiloto, línea de tiempo, datos y notas.
+  function fichaCliente(panel, empresaId, tel, op) {
+    var ruta = '/api/clientes/' + empresaId + '/' + tel;
+    panel.textContent = '';
+    panel.appendChild(h('p', { class: 'cargando', text: 'Armando la ficha…' }));
+    var analizando = false, autoHecho = false;
+
+    function cargar() {
+      return api('GET', ruta).then(function (f) {
+        if (panel.dataset.ruta && panel.dataset.ruta !== ruta) return;
+        dibujar(f);
+      }).catch(function (x) {
+        panel.textContent = '';
+        panel.appendChild(h('div', { class: 'cab' }, [h('button', { class: 'btn sec volver', text: '←', 'aria-label': 'Volver', on: { click: op.volver } })]));
+        panel.appendChild(h('div', { class: 'vacio', text: x.message }));
+      });
+    }
+    panel.dataset.ruta = ruta;
+
+    function dibujar(f) {
+      var nombre = f.contacto.nombre || f.detectado.nombre || ('+' + (f.numero || f.tel));
+      panel.textContent = '';
+      var chatWa = f.chats[0];
+      panel.appendChild(h('div', { class: 'cab' }, [
+        h('button', { class: 'btn sec volver', text: '←', 'aria-label': 'Volver', on: { click: op.volver } }),
+        h('div', { class: 'quien' }, [
+          h('b', { text: nombre }),
+          h('div', { class: 'estado', text: (f.numero ? '+' + f.numero : 'Sin número completo') + (yo.rol === 'superadmin' ? ' · ' + f.empresa : '') }),
+        ]),
+        h('div', { class: 'cli-canales' }, f.canales.map(function (k) { return h('span', { class: 'tag canal', text: k === 'web' ? 'Chat web' : 'WhatsApp' }); })),
+        chatWa ? h('button', { class: 'btn sec chico', text: 'Abrir charla', on: { click: function () {
+          abrirLuego = { bot: chatWa.botId, jid: chatWa.jid }; vista = 'bandeja'; pintar();
+        } } }) : null,
+      ]));
+      var cuerpo = h('div', { class: 'cli-cuerpo' });
+      panel.appendChild(cuerpo);
+      f.avisos.forEach(function (a) { cuerpo.appendChild(h('p', { class: 'nota alerta', text: a })); });
+      var grid = h('div', { class: 'cli-grid' });
+      cuerpo.appendChild(grid);
+      var izq = h('div', { class: 'cli-col' }), der = h('div', { class: 'cli-col' });
+      grid.appendChild(izq); grid.appendChild(der);
+      izq.appendChild(tarjetaCopiloto(f));
+      der.appendChild(tarjetaDatos(f));
+      der.appendChild(tarjetaNotas(f));
+      izq.appendChild(tarjetaLinea(f));
+      // Análisis automático: solo si hay novedades y la charla quedó quieta (así no se analiza a mitad de charla).
+      if (f.copiloto.activo && !autoHecho && (!f.ia || !f.ia.vigente) && f.ultimaActividad && Date.now() - f.ultimaActividad > COPILOTO_QUIETO_MS) {
+        autoHecho = true; analizar();
+      }
+    }
+
+    function analizar() {
+      if (analizando) return;
+      analizando = true;
+      var caja = panel.querySelector('.cli-ia');
+      if (caja) caja.classList.add('cargando-ia');
+      var est = panel.querySelector('.cli-ia-estado');
+      if (est) est.textContent = 'Analizando la charla…';
+      api('POST', ruta + '/copiloto').then(function (r) {
+        analizando = false;
+        if (op.alCambiar && r.ia) op.alCambiar({ termometro: r.ia.termometro });
+        return cargar();
+      }).catch(function (x) {
+        analizando = false;
+        if (caja) caja.classList.remove('cargando-ia');
+        if (est) { est.textContent = x.message; est.className = 'cli-ia-estado nota alerta'; }
+      });
+    }
+
+    function tarjetaCopiloto(f) {
+      var ia = f.ia;
+      var est = h('p', { class: 'cli-ia-estado nota' });
+      var boton = h('button', { class: 'btn sec chico', text: ia ? 'Actualizar' : 'Analizar ahora', on: { click: analizar } });
+      var caja = h('section', { class: 'cli-card cli-ia' }, [
+        h('div', { class: 'cli-card-cab' }, [h('h4', { text: 'Copiloto' }), ia ? pildoraTermo(ia.termometro) : null, h('span', { class: 'espacio' }), f.copiloto.activo ? boton : null]),
+      ]);
+      if (!f.copiloto.activo) {
+        caja.appendChild(h('p', { class: 'nota', text: yo.rol === 'superadmin'
+          ? 'El copiloto está apagado: falta cargar la clave de Gemini del panel (GEMINI_API_KEY en el .env del servidor).'
+          : 'El copiloto todavía no está activado para tu empresa.' }));
+        return caja;
+      }
+      if (!ia) {
+        est.textContent = 'Todavía no analicé esta charla.';
+        caja.appendChild(est);
+        return caja;
+      }
+      if (!ia.vigente) est.textContent = 'Hay novedades desde el último análisis.';
+      caja.appendChild(h('p', { class: 'cli-motivo', text: ia.motivo }));
+      caja.appendChild(h('p', { text: ia.resumen }));
+      caja.appendChild(h('div', { class: 'cli-paso' }, [h('small', { text: 'Próximo paso sugerido' }), h('b', { text: ia.proximoPaso })]));
+      caja.appendChild(est);
+      caja.appendChild(h('p', { class: 'nota chica', text: 'Analizado ' + (ia.creado ? 'el ' + horaUtc(ia.creado) : '') + '. Es una sugerencia de la IA: revisala antes de actuar.' +
+        (yo.rol !== 'agente' ? ' Este mes: ' + f.copiloto.usados + ' de ' + f.copiloto.tope + ' análisis.' : '') }));
+      return caja;
+    }
+
+    function tarjetaDatos(f) {
+      var c = f.contacto, d = f.detectado;
+      function campo(etiqueta, nombre, valor, sugerido, tipo) {
+        var i = h('input', { type: tipo || 'text', value: valor || '', placeholder: sugerido || '', 'data-campo': nombre });
+        return h('label', { class: 'campo' }, [etiqueta, i]);
+      }
+      var etapa = h('select', { 'data-campo': 'etapa' }, [h('option', { value: '', text: 'Sin etapa' })]
+        .concat(f.etapas.map(function (k) { return h('option', { value: k, text: ETAPAS_NOMBRE[k] || k }); })));
+      etapa.value = c.etapa || '';
+      var etiquetas = h('input', { value: (c.etiquetas || []).join(', '), placeholder: 'notebook, empresa, urgente' });
+      var msj = h('p', { class: 'nota' });
+      var guardar = h('button', { class: 'btn chico', text: 'Guardar' });
+      var form = h('form', { class: 'cli-card cli-datos', on: { submit: function (e) {
+        e.preventDefault();
+        var cuerpo = { etapa: etapa.value || null, etiquetas: etiquetas.value };
+        Array.prototype.forEach.call(form.querySelectorAll('input[data-campo]'), function (i) { cuerpo[i.getAttribute('data-campo')] = i.value; });
+        guardar.disabled = true; msj.className = 'nota'; msj.textContent = 'Guardando…';
+        api('PATCH', ruta, cuerpo).then(function (r) {
+          msj.className = 'nota bien'; msj.textContent = 'Guardado.';
+          if (op.alCambiar) op.alCambiar({ nombre: r.contacto.nombre || d.nombre || '', etapa: r.contacto.etapa, etiquetas: r.contacto.etiquetas });
+          var t = panel.querySelector('.quien b'); if (t) t.textContent = r.contacto.nombre || d.nombre || ('+' + (f.numero || f.tel));
+          etiquetas.value = r.contacto.etiquetas.join(', ');
+        }).catch(function (x) { msj.className = 'nota alerta'; msj.textContent = x.message; })
+          .finally(function () { guardar.disabled = false; });
+      } } }, [
+        h('div', { class: 'cli-card-cab' }, [h('h4', { text: 'Datos' })]),
+        campo('Nombre', 'nombre', c.nombre, d.nombre),
+        h('label', { class: 'campo' }, ['Etapa', etapa]),
+        h('label', { class: 'campo' }, ['Etiquetas (separadas por coma)', etiquetas]),
+        campo('Correo', 'email', c.email, d.email, 'email'),
+        campo('Empresa o institución', 'organizacion', c.organizacion, d.organizacion),
+        campo('Localidad', 'localidad', c.localidad, d.localidad),
+        h('div', { class: 'fila-botones' }, [guardar]),
+        msj,
+        c.actualizadoPor ? h('p', { class: 'nota chica', text: 'Última edición: ' + c.actualizadoPor + ', ' + horaUtc(c.actualizado) + '.' }) : null,
+      ]);
+      if (!c.nombre && d.nombre) form.appendChild(h('p', { class: 'nota chica', text: 'Lo gris es lo que dejó la persona en la charla: si está bien, copialo y guardá.' }));
+      return form;
+    }
+
+    function tarjetaNotas(f) {
+      var txt = h('textarea', { placeholder: 'Nota interna (no la ve el cliente)…', rows: '3' });
+      var err = h('p', { class: 'error' });
+      var btn = h('button', { class: 'btn chico', text: 'Agregar nota', on: { click: function () {
+        var t = txt.value.trim(); if (!t) return;
+        btn.disabled = true; err.textContent = '';
+        api('POST', ruta + '/notas', { texto: t }).then(function () { return cargar(); })
+          .catch(function (x) { err.textContent = x.message; btn.disabled = false; });
+      } } });
+      var notas = f.linea.filter(function (i) { return i.tipo === 'nota'; }).reverse();
+      var esAdmin = yo.rol === 'superadmin' || yo.rol === 'admin';
+      return h('section', { class: 'cli-card' }, [
+        h('div', { class: 'cli-card-cab' }, [h('h4', { text: 'Notas del equipo' })]),
+        txt, h('div', { class: 'fila-botones' }, [btn]), err,
+        h('div', {}, notas.map(function (n) {
+          return h('div', { class: 'cli-nota' }, [
+            h('p', { text: n.texto }),
+            h('small', { class: 'nota', text: (n.por || 'Alguien del equipo') + ' · ' + fechaCorta(new Date(n.ts).toISOString()) }),
+            (esAdmin || n.usuarioId === yo.id) ? h('button', { class: 'btn sec chico borrar', text: 'Borrar', on: { click: function () {
+              if (!window.confirm('¿Borrar esta nota?')) return;
+              api('DELETE', ruta + '/notas/' + n.id).then(cargar).catch(function (x) { err.textContent = x.message; });
+            } } }) : null,
+          ]);
+        })),
+      ]);
+    }
+
+    function tarjetaLinea(f) {
+      var caja = h('div', { class: 'cli-linea' });
+      var dia = '';
+      var items = f.linea;
+      if (!items.length) caja.appendChild(h('div', { class: 'vacio', text: 'Sin movimientos todavía.' }));
+      items.forEach(function (i) {
+        var d = i.ts ? new Date(i.ts).toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' }) : 'Sin fecha';
+        if (d !== dia) { dia = d; caja.appendChild(h('div', { class: 'cli-dia', text: d })); }
+        var hm = i.ts ? new Date(i.ts).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }) : '';
+        if (i.tipo === 'wa') {
+          caja.appendChild(h('div', { class: 'msg' + (i.deMi ? ' mio' : '') }, [i.texto, h('small', { text: 'WhatsApp · ' + (i.deMi ? i.bot + ' o el equipo' : 'cliente') + ' · ' + hm })]));
+        } else if (i.tipo === 'web') {
+          var det = h('details', { class: 'cli-ev web' }, [h('summary', { text: 'Charla en la página web con ' + i.bot + ' · ' + i.mensajes.length + ' mensajes · ' + hm })]);
+          i.mensajes.forEach(function (m) { det.appendChild(h('div', { class: 'msg' + (m.deMi ? ' mio' : '') }, [m.texto])); });
+          caja.appendChild(det);
+        } else if (i.tipo === 'gestion') {
+          caja.appendChild(h('div', { class: 'cli-ev gestion-ev' }, [
+            h('div', { class: 'g-cab' }, [h('b', { text: 'Gestión ' + i.numero }), h('span', { class: 'tag', text: nombreArea(i.area) }), h('small', { class: 'nota', text: i.bot + ' · ' + hm })]),
+            i.resumen ? h('p', { text: i.resumen }) : null,
+            h('div', { class: 'g-acc' }, [selectorEstado({ numero: i.numero, estado: i.estado })]),
+          ]));
+        } else if (i.tipo === 'nota') {
+          caja.appendChild(h('div', { class: 'cli-ev nota-ev' }, [h('small', { text: 'Nota de ' + (i.por || 'el equipo') + ' · ' + hm }), h('p', { text: i.texto })]));
+        }
+      });
+      var sec = h('section', { class: 'cli-card' }, [h('div', { class: 'cli-card-cab' }, [h('h4', { text: 'Historia' }), h('small', { class: 'nota', text: 'Lo más nuevo abajo' })]), caja]);
+      setTimeout(function () { caja.scrollTop = caja.scrollHeight; }, 0);
+      return sec;
+    }
+
+    cargar();
   }
 
   // ---------- Resumen (dashboard) ----------
@@ -809,6 +1098,8 @@
       vis.forEach(function (g) {
         var f = filaGestion(g, g.bot.id, function () { if (selEstado.value && g.estado !== selEstado.value) cargar(); });
         f.insertBefore(h('small', { class: 'nota', text: g.bot.nombre + (yo.rol === 'superadmin' ? ' · ' + g.bot.empresa : '') + ' · ' + fechaCorta(g.creado) }), f.firstChild);
+        var fb = botonFicha(g.bot.empresa_id, g.telefono);
+        if (fb) f.querySelector('.g-acc').appendChild(fb);
         lista.appendChild(f);
       });
     }
