@@ -271,3 +271,13 @@ select.estado-gestion.resuelta{border-color:rgba(74,222,128,.6)}
 .cli-ev.web .msg.mio{background:#12406b}
 @media (max-width:1100px){.cli-grid{grid-template-columns:1fr}}
 @media (max-width:760px){.cli-cuerpo{padding:10px}.cli-panel .cab{flex-wrap:wrap}}
+/* Conexión de WhatsApp y números del equipo */
+.qr.conexion{text-align:left;border:1px solid var(--borde);border-radius:10px;padding:12px 16px;max-width:560px}
+.qr.conexion .cli-card-cab{display:flex;align-items:center;gap:8px}
+.qr.conexion .cli-card-cab h3{margin:0}
+.qr.conexion .espacio{flex:1}
+.qr.conexion img{display:block;margin:8px auto}
+.qr.conexion .acciones{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.codigo-vinc{font:700 32px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;text-align:center;margin:12px 0}
+tr.auto td{color:var(--suave)}
+.cli-ocultos{color:var(--suave)}

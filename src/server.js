@@ -18,6 +18,7 @@ const AV = require('./avisos');
 const T = require('./telefonos');
 const C = require('./clientes');
 const CP = require('./copiloto');
+const E = require('./equipo');
 
 function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos, fetchFn = fetch, webpush } = {}) {
   pausas = pausas || P.crear({ db });
@@ -27,6 +28,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   const push = PU.crear({ db, webpush, log: (e, m) => app.log.warn(e, m) });
   const avisos = AV.crear({ db, evolution, pausas, datos, push, log: (e, m) => app.log.warn(e, m) });
   app.decorate('avisos', avisos);
+  const numerosBots = E.numerosDeBots(evolution, { log: (e, m) => app.log.warn(e, m) });
   const cookieSegura = process.env.COOKIE_SECURE !== 'false';
 
   app.register(require('@fastify/cookie'));
@@ -470,16 +472,94 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     return { ok: true, avisos: errores };
   });
 
+  // ---------- Conexión del WhatsApp de un bot (QR o código de vinculación) ----------
+  // Sirve para los bots de la fábrica y para los que ya existían (Lara, Mateo). Lo ve el administrador general
+  // y el administrador de la empresa dueña del bot. Nunca desconecta, borra ni recrea la instancia, y si ya
+  // está conectada no genera nada.
+  const estadoDe = (r) => r?.instance?.state || r?.state || 'desconocido';
+  const terminaEn = (num) => (num ? String(num).slice(-4) : null);
+  async function numeroDeBot(b) {
+    const mapa = evo.numerosDeInstancias(await evolution.instancias(b.instancia));
+    return mapa.get(b.instancia) || null;
+  }
+  function botDeAdmin(req, rep) {
+    const b = botVisible(req, rep); if (!b) return null;
+    if (!['superadmin', 'admin'].includes(req.usuario.rol)) { falla(rep, 403, 'Solo para administradores'); return null; }
+    return b;
+  }
+
+  app.get('/api/bots/:id/conexion', async (req, rep) => {
+    const b = botDeAdmin(req, rep); if (!b) return rep;
+    let estado;
+    try { estado = estadoDe(await evolution.estado(b.instancia)); } catch (e) { return falla(rep, 502, e.message); }
+    const numero = await numeroDeBot(b).catch((e) => { req.log.warn(e, 'conexión: número'); return null; });
+    return { estado, terminaEn: terminaEn(numero) };
+  });
+
   app.get('/api/bots/:id/qr', async (req, rep) => {
-    const b = botVisible(req, rep); if (!b) return rep;
-    if (!['superadmin', 'admin'].includes(req.usuario.rol)) return falla(rep, 403, 'Solo para administradores');
+    const b = botDeAdmin(req, rep); if (!b) return rep;
     try {
-      const est = await evolution.estado(b.instancia);
-      const estado = est?.instance?.state || est?.state || 'desconocido';
+      const estado = estadoDe(await evolution.estado(b.instancia));
       if (estado === 'open') return { estado };
       const r = await evolution.conectar(b.instancia);
       return { estado, qr: r?.base64 || r?.qrcode?.base64 || null, codigo: r?.pairingCode || null };
     } catch (e) { return falla(rep, 502, e.message); }
+  });
+
+  // Código de 8 caracteres para vincular sin escanear (WhatsApp → Dispositivos vinculados → Vincular con número).
+  // El número sale de la propia instancia; se puede pedir uno por minuto para no molestar a WhatsApp.
+  const ultimoCodigo = new Map();
+  const ESPERA_CODIGO_MS = 60000;
+  app.post('/api/bots/:id/codigo', async (req, rep) => {
+    const b = botDeAdmin(req, rep); if (!b) return rep;
+    const espera = ESPERA_CODIGO_MS - (Date.now() - (ultimoCodigo.get(b.id) || 0));
+    if (espera > 0) return falla(rep, 429, `Esperá ${Math.ceil(espera / 1000)} segundos antes de pedir otro código`);
+    try {
+      const estado = estadoDe(await evolution.estado(b.instancia));
+      if (estado === 'open') return { estado };
+      const numero = await numeroDeBot(b);
+      if (!numero) return falla(rep, 400, 'No sé el número de WhatsApp de este bot: usá el QR');
+      ultimoCodigo.set(b.id, Date.now());
+      req.log.info({ bot: b.instancia, usuario: req.usuario.id }, 'código de vinculación pedido');
+      const r = await evolution.conectar(b.instancia, numero);
+      const codigo = r?.pairingCode || r?.code_pairing || null;
+      if (!codigo || !/^[A-Z0-9-]{6,12}$/i.test(String(codigo))) {
+        return falla(rep, 409, 'WhatsApp no dio el código (puede haber un QR en curso). Usá el QR o probá de nuevo en un par de minutos.');
+      }
+      return { estado, codigo: String(codigo).toUpperCase(), terminaEn: terminaEn(numero) };
+    } catch (e) { return falla(rep, 502, e.message); }
+  });
+
+  // ---------- Números del equipo (no son clientes: el copiloto no los analiza) ----------
+  app.get('/api/equipo', { preHandler: soloAdmin }, async (req) => {
+    const esSuper = req.usuario.rol === 'superadmin';
+    const numeros = E.lista(db, { empresaId: req.usuario.empresa_id, todas: esSuper });
+    const bots = await numerosBots().catch(() => new Map());
+    return {
+      numeros: numeros.map((n) => ({ ...n, global: n.empresa_id == null, editable: esSuper || n.empresa_id === req.usuario.empresa_id })),
+      bots: [...bots.entries()].map(([tel, instancia]) => ({ tel, instancia }))
+        .filter((x) => esSuper || db.prepare('SELECT 1 FROM bots WHERE instancia = ? AND empresa_id = ?').get(x.instancia, req.usuario.empresa_id)),
+    };
+  });
+
+  app.post('/api/equipo', { preHandler: soloAdmin }, async (req, rep) => {
+    const b = req.body || {};
+    let empresaId = req.usuario.empresa_id;
+    if (req.usuario.rol === 'superadmin') {
+      empresaId = b.empresa_id ? Number(b.empresa_id) : null;
+      if (empresaId && !db.prepare('SELECT 1 FROM empresas WHERE id = ?').get(empresaId)) return falla(rep, 400, 'Elegí una empresa');
+    }
+    const r = E.agregar(db, { empresaId, numero: b.numero, nombre: b.nombre, por: req.usuario.nombre });
+    if (r.error) return falla(rep, 400, r.error);
+    return { id: r.id };
+  });
+
+  app.delete('/api/equipo/:id', { preHandler: soloAdmin }, async (req, rep) => {
+    const n = db.prepare('SELECT * FROM numeros_equipo WHERE id = ?').get(req.params.id);
+    const puede = n && (req.usuario.rol === 'superadmin' || (n.empresa_id != null && n.empresa_id === req.usuario.empresa_id));
+    if (!puede) return falla(rep, 404, 'No existe ese número');
+    db.prepare('DELETE FROM numeros_equipo WHERE id = ?').run(n.id);
+    return { ok: true };
   });
 
   // ---------- Pausa del bot por charla ----------
@@ -592,6 +672,11 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     const botId = Number(req.query.bot) || 0;
     if (botId) bots = bots.filter((b) => b.id === botId);
     const { personas, errores } = await C.recolectar({ db, bots, evolution, datos, log: logDe(req) });
+    // Las charlas del equipo y de los propios bots no son clientes.
+    const excl = E.excluidos(db, [...new Set(bots.map((b) => b.empresa_id))], await numerosBots());
+    const esEquipo = (empresaId, tel) => Boolean(excl.get(empresaId)?.has(tel));
+    let ocultosEquipo = 0;
+    for (const [k, p] of personas) if (esEquipo(p.empresaId, p.tel)) { personas.delete(k); ocultosEquipo += 1; }
     const lista = [...personas.values()].map((p) => {
       const c = C.contacto(db, p.empresaId, p.tel);
       return C.resumenPersona(p, c, c && iaDe(c.id));
@@ -602,7 +687,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
       const nombres = new Map(bots.map((b) => [b.empresa_id, b.empresa]));
       for (const e of empresas) {
         for (const c of db.prepare('SELECT * FROM contactos WHERE empresa_id = ?').all(e)) {
-          if (personas.has(e + ':' + c.tel)) continue;
+          if (personas.has(e + ':' + c.tel) || esEquipo(e, c.tel)) continue;
           const vacia = { empresaId: e, empresa: nombres.get(e), tel: c.tel, numero: '', nombre: '', ultimo: null, ultimoTexto: '',
             ultimoDeMi: false, canales: new Set(), bots: new Map(), gestiones: [] };
           lista.push(C.resumenPersona(vacia, C.contacto(db, e, c.tel), iaDe(c.id)));
@@ -610,7 +695,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
       }
     }
     lista.sort((a, b) => (b.ultimo || 0) - (a.ultimo || 0));
-    return { clientes: lista.slice(0, 600), errores, etapas: C.ETAPAS };
+    return { clientes: lista.slice(0, 600), errores, etapas: C.ETAPAS, ocultosEquipo };
   });
 
   // Valida empresa y teléfono de la ruta. Devuelve { empresa, tel } o null (y ya contestó el error).
@@ -648,7 +733,8 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     }
     const { items, avisos } = await C.lineaDeTiempo(p, { evolution, datos, db, contactoId: c && c.id, log: logDe(req) });
     if (items.some((i) => i.tipo === 'wa')) p.canales.add('whatsapp');
-    return { empresa, tel, p, c, bots, items, avisos: errores.map((e) => 'No pude leer ' + e + '.').concat(avisos) };
+    const equipo = E.quien(db, empresa.id, tel, await numerosBots());
+    return { empresa, tel, p, c, bots, items, equipo, avisos: errores.map((e) => 'No pude leer ' + e + '.').concat(avisos) };
   }
 
   const vistaIa = (ia, items) => (ia ? {
@@ -677,6 +763,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
       avisos: f.avisos,
       etapas: C.ETAPAS,
       ia: vistaIa(iaDe(c && c.id), f.items),
+      equipo: f.equipo,
       copiloto: { activo: Boolean(cfg.clave), tope: cfg.tope, usados: CP.usados(db, f.empresa.id) },
     };
   });
@@ -715,6 +802,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     const cfg = CP.config();
     if (!cfg.clave) return falla(rep, 400, 'El copiloto todavía no está activado (falta la clave de Gemini del panel)');
     const f = await armarFicha(req, rep); if (!f) return rep;
+    if (f.equipo) return falla(rep, 400, `Ese número es de ${f.equipo.nombre}: el copiloto no analiza charlas del equipo ni de los bots`);
     const historia = C.transcripcion(f.items);
     if (!f.items.some((i) => i.tipo !== 'nota')) return falla(rep, 400, 'Todavía no hay charla para analizar');
     const huella = CP.huella(historia);
@@ -732,7 +820,8 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     ].filter(Boolean).join('; ') + '.';
     const negocio = f.empresa.nombre + (f.bots.length ? ` (bots: ${f.bots.map((b) => b.nombre).join(', ')})` : '');
     let r;
-    try { r = await CP.analizar({ historia, contexto, negocio, fetchFn, cfg }); }
+    const mensajesCliente = C.mensajesDelCliente(f.items);
+    try { r = await CP.analizar({ historia, contexto, negocio, mensajesCliente, fetchFn, cfg }); }
     catch (e) { req.log.warn(e, 'copiloto'); return falla(rep, 502, e.message); }
     CP.sumarUso(db, f.empresa.id);
     db.prepare(`INSERT INTO contacto_ia (contacto_id, huella, resumen, termometro, motivo, proximo_paso, modelo) VALUES (?, ?, ?, ?, ?, ?, ?)

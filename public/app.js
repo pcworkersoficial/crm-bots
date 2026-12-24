@@ -564,6 +564,9 @@
       api('GET', '/api/clientes' + (sel.value ? '?bot=' + sel.value : '')).then(function (r) {
         todos = r.clientes;
         aviso.textContent = r.errores && r.errores.length ? 'No pude leer: ' + r.errores.join(', ') : '';
+        if (r.ocultosEquipo) aviso.appendChild(h('span', { class: 'cli-ocultos', text: (aviso.textContent ? ' · ' : '') + r.ocultosEquipo +
+          (r.ocultosEquipo > 1 ? ' números del equipo o de los bots no se muestran' : ' número del equipo o de un bot no se muestra') +
+          (yo.rol !== 'agente' ? ' (se cargan en Administrar).' : '.') }));
         pintarLista();
       }).catch(function (x) { lista.textContent = ''; lista.appendChild(h('div', { class: 'vacio', text: x.message })); });
     }
@@ -662,7 +665,7 @@
       der.appendChild(tarjetaNotas(f));
       izq.appendChild(tarjetaLinea(f));
       // Análisis automático: solo si hay novedades y la charla quedó quieta (así no se analiza a mitad de charla).
-      if (f.copiloto.activo && !autoHecho && (!f.ia || !f.ia.vigente) && f.ultimaActividad && Date.now() - f.ultimaActividad > COPILOTO_QUIETO_MS) {
+      if (f.copiloto.activo && !f.equipo && !autoHecho && (!f.ia || !f.ia.vigente) && f.ultimaActividad && Date.now() - f.ultimaActividad > COPILOTO_QUIETO_MS) {
         autoHecho = true; analizar();
       }
     }
@@ -690,8 +693,14 @@
       var est = h('p', { class: 'cli-ia-estado nota' });
       var boton = h('button', { class: 'btn sec chico', text: ia ? 'Actualizar' : 'Analizar ahora', on: { click: analizar } });
       var caja = h('section', { class: 'cli-card cli-ia' }, [
-        h('div', { class: 'cli-card-cab' }, [h('h4', { text: 'Copiloto' }), ia ? pildoraTermo(ia.termometro) : null, h('span', { class: 'espacio' }), f.copiloto.activo ? boton : null]),
+        h('div', { class: 'cli-card-cab' }, [h('h4', { text: 'Copiloto' }), ia && !f.equipo ? pildoraTermo(ia.termometro) : null, h('span', { class: 'espacio' }), f.copiloto.activo && !f.equipo ? boton : null]),
       ]);
+      if (f.equipo) {
+        caja.appendChild(h('p', { class: 'nota', text: f.equipo.tipo === 'bot'
+          ? 'Este número es el ' + f.equipo.nombre + ': no es un cliente y el copiloto no lo analiza.'
+          : 'Este número es de ' + f.equipo.nombre + ', del equipo: no es un cliente y el copiloto no lo analiza.' }));
+        return caja;
+      }
       if (!f.copiloto.activo) {
         caja.appendChild(h('p', { class: 'nota', text: yo.rol === 'superadmin'
           ? 'El copiloto está apagado: falta cargar la clave de Gemini del panel (GEMINI_API_KEY en el .env del servidor).'
@@ -1244,6 +1253,140 @@
       };
     }
 
+    // ---------- Conexión del WhatsApp de cada bot (también Lara y Mateo, que no son de la fábrica) ----------
+    // Si un bot se desvincula, el administrador lo vuelve a conectar desde acá: con el QR o con un código.
+    // Nunca desconecta ni borra nada, y si el WhatsApp está conectado no genera códigos.
+    var ESTADO_NOMBRE = { open: 'Conectado', connecting: 'Esperando vinculación', close: 'Desconectado' };
+    function seccionConexion() {
+      var box = h('div');
+      var panelCon = h('div');
+      cont.appendChild(h('h2', { text: 'Conexión de WhatsApp' }));
+      cont.appendChild(h('p', { class: 'nota', text: 'Si un bot aparece desconectado, tocá Reconectar y vinculá el WhatsApp del bot de nuevo. No se pierde ninguna charla.' }));
+      cont.appendChild(box); cont.appendChild(panelCon);
+      var tCon = null;
+      function parar() { if (tCon) { clearInterval(tCon); tCon = null; } }
+
+      function reconectar(b, alTerminar) {
+        parar();
+        panelCon.textContent = '';
+        var caja = h('div', { class: 'qr conexion' });
+        var cuerpo = h('div');
+        var err = h('p', { class: 'error' });
+        var bQr = h('button', { class: 'btn sec', type: 'button', text: 'Mostrar QR' });
+        var bCod = h('button', { class: 'btn sec', type: 'button', text: 'Usar código de vinculación' });
+        var bCerrar = h('button', { class: 'btn sec chico', type: 'button', text: 'Cerrar', on: { click: function () { parar(); panelCon.textContent = ''; } } });
+        caja.appendChild(h('div', { class: 'cli-card-cab' }, [h('h3', { text: 'Reconectar ' + b.nombre }), h('span', { class: 'espacio' }), bCerrar]));
+        caja.appendChild(h('p', { text: 'En el celular que tiene el WhatsApp del bot: WhatsApp → Dispositivos vinculados → Vincular un dispositivo. Elegí una forma:' }));
+        caja.appendChild(h('div', { class: 'acciones' }, [bQr, bCod]));
+        caja.appendChild(err); caja.appendChild(cuerpo);
+        panelCon.appendChild(caja);
+        panelCon.scrollIntoView({ behavior: 'smooth' });
+
+        function conectado() {
+          parar();
+          cuerpo.textContent = ''; err.textContent = '';
+          bQr.hidden = true; bCod.hidden = true;
+          cuerpo.appendChild(h('div', { class: 'aviso', text: '✅ El WhatsApp de ' + b.nombre + ' quedó conectado. Ya puede contestar de nuevo.' }));
+          if (alTerminar) alTerminar();
+        }
+        function vigilar(cada, fn) { parar(); var vueltas = 0; tCon = setInterval(function () {
+          if (!document.body.contains(caja) || ++vueltas > 50) { parar(); return; } fn(); }, cada); }
+
+        bQr.addEventListener('click', function () {
+          err.textContent = ''; cuerpo.textContent = '';
+          cuerpo.appendChild(h('p', { text: 'Generando el QR…' }));
+          function mirar() {
+            api('GET', '/api/bots/' + b.id + '/qr').then(function (r) {
+              if (r.estado === 'open') return conectado();
+              cuerpo.textContent = '';
+              cuerpo.appendChild(h('p', { text: 'Escaneá este código con el celular del bot. Se renueva solo.' }));
+              if (r.qr) cuerpo.appendChild(h('img', { src: r.qr, alt: 'Código QR para vincular WhatsApp', width: 260, height: 260 }));
+              else cuerpo.appendChild(h('p', { text: 'Todavía no hay código. Esperá unos segundos…' }));
+            }).catch(function (x) { err.textContent = x.message; });
+          }
+          mirar(); vigilar(6000, mirar);
+        });
+
+        bCod.addEventListener('click', function () {
+          err.textContent = ''; cuerpo.textContent = '';
+          cuerpo.appendChild(h('p', { text: 'Pidiendo el código…' }));
+          api('POST', '/api/bots/' + b.id + '/codigo').then(function (r) {
+            if (r.estado === 'open') return conectado();
+            cuerpo.textContent = '';
+            cuerpo.appendChild(h('p', { text: 'En el celular del bot (el número que termina en ' + r.terminaEn + '): Vincular un dispositivo → Vincular con el número de teléfono, y escribí este código:' }));
+            cuerpo.appendChild(h('p', { class: 'codigo-vinc', text: r.codigo.replace(/^(.{4})(.{4})$/, '$1-$2') }));
+            cuerpo.appendChild(h('p', { class: 'nota', text: 'Vence en un par de minutos. Si vence, podés pedir otro.' }));
+            vigilar(5000, function () {
+              api('GET', '/api/bots/' + b.id + '/conexion').then(function (c) { if (c.estado === 'open') conectado(); }).catch(function () {});
+            });
+          }).catch(function (x) { cuerpo.textContent = ''; err.textContent = x.message; });
+        });
+      }
+
+      return function () {
+        return api('GET', '/api/bots').then(function (l) {
+          box.textContent = '';
+          if (!l.length) { box.appendChild(h('p', { class: 'nota', text: 'Todavía no hay bots cargados.' })); return; }
+          var t = h('table', {}, [h('tr', {}, [h('th', { text: 'Bot' }), esSuper ? h('th', { text: 'Empresa' }) : null, h('th', { text: 'WhatsApp' }), h('th')])]);
+          l.forEach(function (b) {
+            var estado = h('span', { class: 'tag', text: 'Revisando…' });
+            var acc = h('td', { class: 'acciones' });
+            t.appendChild(h('tr', {}, [h('td', { text: b.nombre }), esSuper ? h('td', { text: b.empresa }) : null, h('td', {}, [estado]), acc]));
+            function revisar() {
+              return api('GET', '/api/bots/' + b.id + '/conexion').then(function (c) {
+                var ok = c.estado === 'open';
+                estado.textContent = (ESTADO_NOMBRE[c.estado] || c.estado) + (c.terminaEn ? ' · termina en ' + c.terminaEn : '');
+                estado.className = 'tag ' + (ok ? 'ok' : 'off');
+                acc.textContent = '';
+                if (!ok) acc.appendChild(h('button', { class: 'btn', text: 'Reconectar', on: { click: function () { reconectar(b, revisar); } } }));
+              }).catch(function (x) { estado.textContent = 'No pude ver el estado'; estado.className = 'tag off'; estado.title = x.message; });
+            }
+            revisar();
+          });
+          box.appendChild(t);
+        });
+      };
+    }
+
+    // ---------- Números del equipo: el copiloto no los analiza y no salen en Clientes ----------
+    function seccionEquipo() {
+      var box = h('div');
+      cont.appendChild(h('h2', { text: 'Números del equipo' }));
+      cont.appendChild(h('p', { class: 'nota', text: 'Cargá los WhatsApp del dueño, de los empleados y de prueba. Sus charlas no aparecen en Clientes y el copiloto no las analiza. Los números de los bots se excluyen solos.' }));
+      cont.appendChild(box);
+      var fmtTel = function (t) { return String(t).replace(/^(\d{2})(\d{4})(\d{4})$/, '$1 $2-$3'); };
+      return function () {
+        return api('GET', '/api/equipo').then(function (r) {
+          box.textContent = '';
+          var t = h('table', {}, [h('tr', {}, [h('th', { text: 'De quién' }), h('th', { text: 'Número' }), h('th', { text: 'Vale para' }), h('th')])]);
+          r.numeros.forEach(function (n) {
+            t.appendChild(h('tr', {}, [h('td', { text: n.nombre }), h('td', { text: fmtTel(n.tel) }), h('td', { text: n.global ? 'Todas las empresas' : n.empresa }),
+              h('td', { class: 'acciones' }, n.editable ? [h('button', { class: 'btn sec', text: 'Quitar', on: { click: function () {
+                if (confirm('¿Quitar el número de ' + n.nombre + '? Sus charlas van a volver a aparecer en Clientes.')) api('DELETE', '/api/equipo/' + n.id).then(recargarTodo);
+              } } })] : [])]));
+          });
+          r.bots.forEach(function (x) {
+            t.appendChild(h('tr', { class: 'auto' }, [h('td', { text: 'WhatsApp del bot (' + x.instancia + ')' }), h('td', { text: fmtTel(x.tel) }), h('td', { text: 'Automático' }), h('td')]));
+          });
+          if (!r.numeros.length && !r.bots.length) t.appendChild(h('tr', {}, [h('td', { colspan: 4, text: 'Todavía no hay números cargados.' })]));
+          box.appendChild(t);
+          var num = h('input', { placeholder: 'Número (ej: 11 5384-5275)', inputmode: 'tel' });
+          var nom = h('input', { placeholder: 'De quién es (ej: Hernán)' });
+          var emp = null;
+          if (esSuper) {
+            emp = h('select', { 'aria-label': 'Empresa' }, [h('option', { value: '', text: 'Todas las empresas' })]);
+            empresas.forEach(function (e) { emp.appendChild(h('option', { value: e.id, text: e.nombre })); });
+          }
+          var err = h('p', { class: 'error' });
+          box.appendChild(h('form', { class: 'form', on: { submit: function (ev) {
+            ev.preventDefault(); err.textContent = '';
+            api('POST', '/api/equipo', { numero: num.value, nombre: nom.value, empresa_id: emp && emp.value ? Number(emp.value) : null })
+              .then(recargarTodo).catch(function (x) { err.textContent = x.message; });
+          } } }, [num, nom, emp, h('button', { class: 'btn', type: 'submit', text: 'Agregar número' })]));
+          box.appendChild(err);
+        });
+      };
+    }
 
     // ---------- Fábrica de bots ----------
     function seccionFabrica() {
@@ -1434,13 +1577,15 @@
       return { cargar: cargar, editar: editar, qr: mostrarQr, probar: probar };
     }
 
+    var cargarCon = seccionConexion();
     var cargarEmp = esSuper ? seccionEmpresas() : null;
     var cargarBots = esSuper ? seccionBots() : null;
     var fabrica = esSuper ? seccionFabrica() : null;
     var cargarUsu = seccionUsuarios();
+    var cargarEq = seccionEquipo();
     function recargarTodo() {
       return (cargarEmp ? cargarEmp() : Promise.resolve()).then(function () {
-        return Promise.all([cargarBots ? cargarBots() : null, cargarUsu(), fabrica ? fabrica.cargar() : null]);
+        return Promise.all([cargarBots ? cargarBots() : null, cargarCon(), cargarUsu(), cargarEq(), fabrica ? fabrica.cargar() : null]);
       });
     }
     recargarTodo();
