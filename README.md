@@ -140,6 +140,9 @@ En la ficha el equipo carga nombre, correo, empresa o institución, localidad, *
 negociación, ganado, perdido), etiquetas y **notas internas**. Eso vive en el SQLite del panel (`contactos`,
 `contacto_notas`). También se llega a la ficha desde **Charlas** y desde **Gestiones** (botón *Ficha del cliente*).
 
+Por ahora la pestaña la ve solo el administrador general, para probarla con Mateo. Con `CLIENTES_PARA_TODOS=1`
+la ven todos los usuarios (cada uno, los clientes de su empresa).
+
 **Copiloto**: lee la historia de la persona con Gemini y devuelve un resumen, un termómetro (frío, tibio o caliente)
 con el motivo y el próximo paso sugerido. Nunca le manda nada al cliente y no da probabilidades en número.
 

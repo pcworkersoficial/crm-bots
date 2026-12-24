@@ -92,14 +92,31 @@ test('lista de clientes: une WhatsApp (también @lid), gestiones y web por telé
   assert.ok(!r.clientes.some((c) => c.nombre === 'Sin teléfono'));
 });
 
-test('un agente solo ve los clientes de su empresa', async () => {
+test('por ahora la pestaña Clientes es solo del administrador general', async () => {
+  delete process.env.CLIENTES_PARA_TODOS;
   const { db, app } = armar();
-  usuario(db, { email: 'hernan@x.com', rol: 'agente', empresa: 2 });
+  usuario(db, { email: 'jp@x.com', rol: 'superadmin' });
+  usuario(db, { email: 'hernan@x.com', rol: 'admin', empresa: 2 });
+  assert.equal((await pedir(app, await entrar(app, 'jp@x.com'), 'GET', '/api/yo')).json().clientes, true);
   const s = await entrar(app, 'hernan@x.com');
-  const r = (await pedir(app, s, 'GET', '/api/clientes')).json();
-  assert.ok(r.clientes.length >= 1);
-  assert.ok(r.clientes.every((c) => c.empresaId === 2));
-  assert.equal((await pedir(app, s, 'GET', '/api/clientes/1/1155551234')).statusCode, 404);
+  assert.equal((await pedir(app, s, 'GET', '/api/yo')).json().clientes, false);
+  assert.equal((await pedir(app, s, 'GET', '/api/clientes')).statusCode, 403);
+  assert.equal((await pedir(app, s, 'GET', '/api/clientes/2/1155551234')).statusCode, 403);
+  assert.equal((await pedir(app, s, 'POST', '/api/clientes/2/1155551234/copiloto')).statusCode, 403);
+});
+
+test('con CLIENTES_PARA_TODOS, un agente solo ve los clientes de su empresa', async () => {
+  process.env.CLIENTES_PARA_TODOS = '1';
+  try {
+    const { db, app } = armar();
+    usuario(db, { email: 'hernan@x.com', rol: 'agente', empresa: 2 });
+    const s = await entrar(app, 'hernan@x.com');
+    assert.equal((await pedir(app, s, 'GET', '/api/yo')).json().clientes, true);
+    const r = (await pedir(app, s, 'GET', '/api/clientes')).json();
+    assert.ok(r.clientes.length >= 1);
+    assert.ok(r.clientes.every((c) => c.empresaId === 2));
+    assert.equal((await pedir(app, s, 'GET', '/api/clientes/1/1155551234')).statusCode, 404);
+  } finally { delete process.env.CLIENTES_PARA_TODOS; }
 });
 
 test('ficha: línea de tiempo con WhatsApp, web y gestión; datos sugeridos de la web', async () => {
@@ -130,6 +147,7 @@ test('ficha: si la charla no está en la lista, la busca por el número de la ge
 });
 
 test('datos, etiquetas, etapa y notas del equipo', async () => {
+  process.env.CLIENTES_PARA_TODOS = '1';
   const { db, app } = armar();
   usuario(db, { email: 'jp@x.com', rol: 'superadmin' });
   usuario(db, { email: 'agente@x.com', rol: 'agente', empresa: 1 });
@@ -153,6 +171,7 @@ test('datos, etiquetas, etapa y notas del equipo', async () => {
   // La lista muestra la etapa.
   const l = (await pedir(app, s, 'GET', '/api/clientes')).json();
   assert.equal(l.clientes.find((c) => c.tel === '1155551234' && c.empresaId === 1).etapa, 'presupuesto');
+  delete process.env.CLIENTES_PARA_TODOS;
 });
 
 test('copiloto: apagado sin clave', async () => {

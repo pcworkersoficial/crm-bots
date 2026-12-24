@@ -92,7 +92,10 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     return { ok: true };
   });
 
-  app.get('/api/yo', async (req) => req.usuario);
+  // La pestaña Clientes arranca solo para el administrador general (se prueba con Mateo antes de abrírsela
+  // a las empresas). CLIENTES_PARA_TODOS=1 la abre a todos los usuarios.
+  const clientesVisible = (u) => u?.rol === 'superadmin' || process.env.CLIENTES_PARA_TODOS === '1';
+  app.get('/api/yo', async (req) => ({ ...req.usuario, clientes: clientesVisible(req.usuario) }));
 
   app.post('/api/cambiar-clave', async (req, rep) => {
     const { actual, nueva } = req.body || {};
@@ -578,6 +581,11 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
                                                    WHERE b.empresa_id = ? ORDER BY b.nombre`).all(empresaId);
   const iaDe = (contactoId) => (contactoId ? db.prepare('SELECT * FROM contacto_ia WHERE contacto_id = ?').get(contactoId) || null : null);
   const logDe = (req) => (e, m) => req.log.warn(e, m);
+  app.addHook('preHandler', async (req, rep) => {
+    if (req.url.startsWith('/api/clientes') && req.usuario && !clientesVisible(req.usuario)) {
+      return rep.code(403).send({ error: 'La ficha del cliente todavía no está habilitada para tu empresa' });
+    }
+  });
 
   app.get('/api/clientes', async (req) => {
     let bots = botsVisibles(req.usuario);

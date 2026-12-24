@@ -205,7 +205,7 @@
     var esAdmin = yo.rol === 'superadmin' || yo.rol === 'admin';
     return h('header', { class: 'top' }, [
       h('b', { text: 'CRM' }),
-      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), tab('clientes', 'Clientes'), tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
+      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), yo.clientes ? tab('clientes', 'Clientes') : null, tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         crearBotonInstalar(),
@@ -535,7 +535,7 @@
   function pildoraTermo(t) { return t ? h('span', { class: 'termo ' + t, text: TERMO_NOMBRE[t] || t }) : null; }
   function botonFicha(empresaId, telefono, clase) {
     var d = String(telefono || '').replace(/\D/g, '');
-    if (!empresaId || d.length < 10) return null;
+    if (!yo.clientes || !empresaId || d.length < 10) return null;
     return h('button', { class: 'btn sec chico' + (clase ? ' ' + clase : ''), text: 'Ficha del cliente', on: { click: function () {
       fichaLuego = { empresa: Number(empresaId), tel: d.slice(-10) }; vista = 'clientes'; pintar();
     } } });
