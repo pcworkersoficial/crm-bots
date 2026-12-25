@@ -1498,7 +1498,7 @@
             escribiendo.remove();
             var mensajes = r.mensajes && r.mensajes.length ? r.mensajes : [r.reply];
             var nota = !r.derivar ? null : r.mensajes
-              ? 'Acá pasaría a una persona (área: ' + (r.motivo || 'general') + ')' + (r.numero_gestion ? '. Gestión de prueba ' + r.numero_gestion + ', no gasta numeración.' : '.')
+              ? 'Acá pasaría a una persona (área: ' + (r.motivo || 'general').replace(/_/g, ' ') + ')' + (r.numero_gestion ? '. Gestión de prueba ' + r.numero_gestion + ', no gasta numeración.' : '.')
               : 'Acá pasaría a una persona (' + (r.motivo || 'consulta') + '): ' + r.resumen + '. En WhatsApp el cliente recibe además su número de gestión.';
             mensajes.forEach(function (m, i) { burbuja('bot', m, i === mensajes.length - 1 ? nota : null); });
           }).catch(function (x) { escribiendo.remove(); burbuja('error', x.message); })
