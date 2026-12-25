@@ -92,16 +92,20 @@
 
   // Al abrir el panel desde un aviso: ?charla=<bot>:<jid> abre esa charla, ?gestion=<número> la busca en Gestiones.
   var gestionBuscada = null;
+  var semanaElegida = null; // lunes (YYYY-MM-DD) de la semana a mostrar en Semana
+  var semanaEmpresa = null;
   (function () {
     var q = new URLSearchParams(location.search);
-    var ch = q.get('charla'), ge = q.get('gestion');
+    var ch = q.get('charla'), ge = q.get('gestion'), se = q.get('semana');
     if (ch && /^\d+:[0-9]{6,20}@(s\.whatsapp\.net|lid)$/.test(ch)) {
       var i = ch.indexOf(':');
       vista = 'bandeja'; abrirLuego = { bot: Number(ch.slice(0, i)), jid: ch.slice(i + 1) };
     } else if (ge && /^[A-Za-z0-9-]{1,30}$/.test(ge)) {
       vista = 'gestiones'; gestionBuscada = ge;
+    } else if (se && /^\d{4}-\d{2}-\d{2}$/.test(se)) {
+      vista = 'semana'; semanaElegida = se;
     }
-    if (ch || ge) history.replaceState(null, '', '/');
+    if (ch || ge || se) history.replaceState(null, '', '/');
   })();
 
   if ('serviceWorker' in navigator) {
@@ -155,7 +159,7 @@
     app.appendChild(barra());
     var main = h('main');
     app.appendChild(main);
-    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else if (vista === 'clientes') clientes(main); else if (vista === 'embudo') embudo(main); else resumen(main);
+    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else if (vista === 'clientes') clientes(main); else if (vista === 'embudo') embudo(main); else if (vista === 'semana') semana(main); else resumen(main);
   }
 
   function login() {
@@ -205,7 +209,7 @@
     var esAdmin = yo.rol === 'superadmin' || yo.rol === 'admin';
     return h('header', { class: 'top' }, [
       h('b', { text: 'CRM' }),
-      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), yo.clientes ? tab('clientes', 'Clientes') : null, yo.clientes ? tab('embudo', 'Embudo') : null, tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
+      h('nav', {}, [tab('resumen', 'Resumen'), tab('semana', 'Semana'), tab('bandeja', 'Charlas'), yo.clientes ? tab('clientes', 'Clientes') : null, yo.clientes ? tab('embudo', 'Embudo') : null, tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         crearBotonInstalar(),
@@ -899,6 +903,132 @@
       return sec;
     }
 
+    cargar();
+  }
+
+  // ---------- Semana: resumen de lunes a domingo para el dueño ----------
+  // Cuántos escribieron, quiénes dejaron sus datos, de qué preguntaron (temas armados con IA) y las gestiones.
+  function semana(main) {
+    try { semanaEmpresa = semanaEmpresa || Number(localStorage.getItem('semana-empresa')) || null; } catch (e) { /* sin localStorage */ }
+    var cont = h('div', { class: 'admin semana' });
+    main.appendChild(cont);
+    var selEmpresa = h('select', { 'aria-label': 'Empresa', hidden: true });
+    var selSemana = h('select', { 'aria-label': 'Semana' });
+    var copiar = h('button', { class: 'btn sec', text: 'Copiar texto', hidden: true });
+    var rehacer = h('button', { class: 'btn sec', text: 'Rehacer', hidden: true, title: 'Vuelve a leer la semana y a armar los temas' });
+    var imprimir = h('button', { class: 'btn sec', text: 'Imprimir o guardar PDF', on: { click: function () { window.print(); } } });
+    var titulo = h('h2', { text: 'Resumen semanal' });
+    cont.appendChild(h('div', { class: 'res-cab' }, [titulo, h('div', { class: 'res-acc' }, [selEmpresa, selSemana, copiar, rehacer, imprimir])]));
+    var cuerpo = h('div', {}, [h('p', { class: 'cargando', text: 'Armando el resumen de la semana…' })]);
+    cont.appendChild(cuerpo);
+    var datos = null;
+
+    selEmpresa.addEventListener('change', function () {
+      semanaEmpresa = Number(selEmpresa.value) || null;
+      try { localStorage.setItem('semana-empresa', String(semanaEmpresa || '')); } catch (e) { /* nada */ }
+      semanaElegida = null; cargar();
+    });
+    selSemana.addEventListener('change', function () { semanaElegida = selSemana.value; cargar(); });
+    copiar.addEventListener('click', function () {
+      if (!datos || !datos.resumen) return;
+      var t = datos.resumen.texto;
+      (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () {
+        copiar.textContent = 'Copiado'; setTimeout(function () { copiar.textContent = 'Copiar texto'; }, 2000);
+      }).catch(function () { window.prompt('Copiá el texto:', t); });
+    });
+    rehacer.addEventListener('click', function () {
+      if (!datos || !window.confirm('¿Rehacer el resumen de esta semana? Vuelve a leer las charlas y a armar los temas.')) return;
+      rehacer.disabled = true;
+      api('POST', '/api/semanal/rehacer', { empresa: datos.empresaId, semana: datos.semana })
+        .then(function () { cargar(); }).catch(function (x) { window.alert(x.message); }).finally(function () { rehacer.disabled = false; });
+    });
+
+    function nombreSemana(lunes) {
+      var d = new Date(lunes + 'T12:00:00Z'), dom = new Date(d.getTime() + 6 * 86400000);
+      var f = function (x) { return x.toLocaleDateString('es-AR', { day: 'numeric', month: 'short', timeZone: 'UTC' }); };
+      return 'Del ' + f(d) + ' al ' + f(dom);
+    }
+
+    function cargar() {
+      selSemana.disabled = true;
+      var q = [];
+      if (semanaEmpresa) q.push('empresa=' + semanaEmpresa);
+      if (semanaElegida) q.push('semana=' + encodeURIComponent(semanaElegida));
+      api('GET', '/api/semanal' + (q.length ? '?' + q.join('&') : '')).then(function (r) {
+        datos = r;
+        semanaEmpresa = r.empresaId;
+        selEmpresa.textContent = '';
+        r.empresas.forEach(function (e) { selEmpresa.appendChild(h('option', { value: e.id, text: e.nombre })); });
+        selEmpresa.value = String(r.empresaId || '');
+        selEmpresa.hidden = r.empresas.length < 2;
+        selSemana.textContent = '';
+        r.semanas.forEach(function (s) { selSemana.appendChild(h('option', { value: s, text: nombreSemana(s) })); });
+        selSemana.value = r.semana;
+        copiar.hidden = !r.resumen;
+        rehacer.hidden = !r.rehacer;
+        dibujar();
+      }).catch(function (x) {
+        if (x.datos && x.datos.error && /empresa/.test(x.datos.error) && semanaEmpresa) { semanaEmpresa = null; return cargar(); }
+        cuerpo.textContent = ''; cuerpo.appendChild(h('div', { class: 'vacio', text: x.message }));
+      }).finally(function () { selSemana.disabled = false; });
+    }
+
+    function dibujar() {
+      cuerpo.textContent = '';
+      var r = datos.resumen;
+      var empresa = (datos.empresas.find(function (e) { return e.id === datos.empresaId; }) || {}).nombre || '';
+      titulo.textContent = 'Resumen semanal' + (empresa && datos.empresas.length > 1 ? ' · ' + empresa : '');
+      if (!datos.empresas.length) { cuerpo.appendChild(h('div', { class: 'vacio', text: 'Tu empresa todavía no tiene bots.' })); return; }
+      if (!r) { cuerpo.appendChild(h('div', { class: 'vacio', text: 'No hay resumen guardado de esa semana.' })); return; }
+      var pl = function (n, uno, varios) { return n + ' ' + (n === 1 ? uno : varios); };
+      cuerpo.appendChild(h('p', { class: 'sem-frase', text: !r.total ? nombreSemana(r.lunes) + ', nadie le escribió al bot.'
+        : nombreSemana(r.lunes) + ', ' + (r.total === 1 ? 'le escribió 1 persona' : 'le escribieron ' + r.total + ' personas') + ' al bot.' }));
+      cuerpo.appendChild(h('div', { class: 'kpis' }, [
+        kpiS('Personas', r.total, 'sin contar al equipo'),
+        kpiS('Por WhatsApp', r.whatsapp), kpiS('Por la web', r.web),
+        kpiS('Dejaron sus datos', r.conDatos.length, r.conDatos.length ? 'en el chat de la web' : ''),
+        kpiS('Gestiones nuevas', r.gestionesNuevas.length),
+        kpiS('Sin resolver', r.gestionesAbiertas.length, r.gestionesAbiertas.length ? 'para atender' : 'al día', r.gestionesAbiertas.length ? 'alerta' : 'bien'),
+      ]));
+
+      var temas = h('section', { class: 'sem-caja' }, [h('h3', { text: 'Qué preguntaron' })]);
+      if (r.temas && r.temas.length) {
+        temas.appendChild(h('ul', { class: 'sem-temas' }, r.temas.map(function (t) {
+          return h('li', {}, [h('span', { text: t.tema }), t.personas ? h('b', { text: pl(t.personas, 'persona', 'personas') }) : null]);
+        })));
+      } else {
+        temas.appendChild(h('p', { class: 'nota', text: r.ia === 'sin-consultas' ? 'No hubo consultas esta semana (solo saludos o nada).'
+          : r.ia === 'sin-clave' ? 'Los temas se arman con IA y el panel todavía no tiene la clave de Gemini.'
+          : 'No pude armar los temas esta vez.' }));
+      }
+      if (r.destacado) temas.appendChild(h('p', { class: 'nota alerta sem-destacado', text: 'Para mirar: ' + r.destacado }));
+      cuerpo.appendChild(temas);
+
+      if (r.conDatos.length) {
+        cuerpo.appendChild(h('section', { class: 'sem-caja' }, [h('h3', { text: 'Dejaron sus datos' }), h('ul', { class: 'sem-lista' }, r.conDatos.map(function (c) {
+          var extra = [c.empresa, c.localidad].filter(Boolean).join(', ');
+          return h('li', { text: (c.nombre || 'Sin nombre') + (extra ? ' · ' + extra : '') });
+        })), h('p', { class: 'nota chica', text: 'Los datos completos están en Chat web.' })]));
+      }
+
+      var gest = h('section', { class: 'sem-caja' }, [h('h3', { text: 'Gestiones sin resolver' })]);
+      if (r.gestionesAbiertas.length) {
+        gest.appendChild(h('ul', { class: 'sem-lista' }, r.gestionesAbiertas.slice(0, 20).map(function (g) {
+          return h('li', {}, [h('b', { text: g.numero }), ' · ' + (g.area || 'general') + (g.nombre ? ' · ' + g.nombre : '') + (g.estado === 'en_curso' ? ' · en curso' : '')]);
+        })));
+        gest.appendChild(h('button', { class: 'btn sec', text: 'Ver en Gestiones', on: { click: function () { vista = 'gestiones'; pintar(); } } }));
+      } else gest.appendChild(h('p', { class: 'nota bien', text: 'No queda ninguna gestión sin resolver.' }));
+      cuerpo.appendChild(gest);
+
+      var pie = 'Sin contar los números del equipo ni las pruebas.';
+      if (r.creado) pie += ' Armado el ' + new Date(r.creado.replace(' ', 'T') + 'Z').toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + '.';
+      if (r.errores && r.errores.length) pie += ' No pude leer: ' + r.errores.join(', ') + '.';
+      cuerpo.appendChild(h('p', { class: 'nota chica', text: pie }));
+    }
+
+    function kpiS(titulo, valor, nota, tono) {
+      return h('div', { class: 'kpi' }, [h('small', { text: titulo }), h('b', { text: String(valor) }), nota ? h('span', { class: 'nota ' + (tono || ''), text: nota }) : null]);
+    }
     cargar();
   }
 
