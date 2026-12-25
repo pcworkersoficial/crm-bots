@@ -12,13 +12,18 @@
 const crypto = require('node:crypto');
 
 const TERMOMETROS = ['frio', 'tibio', 'caliente'];
+// Etapas del embudo que puede sugerir (las mismas de la ficha) y "ninguna" si la charla no es un negocio.
+const ETAPAS = ['consulta', 'presupuesto', 'negociacion', 'ganado', 'perdido'];
+const SUGERENCIAS = [...ETAPAS, 'ninguna'];
+// Cambia cuando cambia lo que se le pide al modelo: así los análisis viejos quedan como "con novedades".
+const VERSION_PEDIDO = 'v2-embudo';
 const config = () => ({
   clave: process.env.GEMINI_API_KEY || '',
   modelo: String(process.env.COPILOTO_MODELO || 'gemini-3.5-flash-lite').replace(/^models\//, ''),
   tope: Math.max(1, Number(process.env.COPILOTO_TOPE_MES) || 500),
 });
 
-const huella = (texto) => crypto.createHash('sha256').update(texto).digest('hex').slice(0, 32);
+const huella = (texto) => crypto.createHash('sha256').update(VERSION_PEDIDO + '\n' + texto).digest('hex').slice(0, 32);
 const mesActual = (ahora = new Date()) => ahora.toISOString().slice(0, 7);
 
 function usados(db, empresaId, mes = mesActual()) {
@@ -44,6 +49,13 @@ function instrucciones({ negocio, hoy }) {
     '- motivo: una oración con la señal concreta de la charla que justifica el termómetro.',
     '- proximo_paso: una acción concreta para el equipo, en imperativo y en una oración (qué hacer y cuándo). Si el tema ya está',
     '  resuelto, decilo y sugerí si conviene un seguimiento.',
+    '- etapa_sugerida: en qué etapa del embudo de ventas está este cliente según la historia:',
+    '  "consulta" (preguntó o pidió información, todavía sin precio concreto), "presupuesto" (ya se le pasó un precio o un presupuesto',
+    '  y no respondió si lo acepta), "negociacion" (discute el precio, las condiciones, los plazos o pide un descuento),',
+    '  "ganado" (aceptó, pagó, sacó turno, trajo el equipo o confirmó la compra), "perdido" (dijo que no, eligió a otro o',
+    '  dejó de contestar después de un presupuesto hace más de 15 días), "ninguna" (no es una venta: un reclamo, un trámite,',
+    '  un proveedor, un saludo suelto). Si el equipo ya cargó una etapa y la historia no muestra un cambio, devolvé esa misma.',
+    '- etapa_motivo: una oración con la señal de la charla que muestra esa etapa.',
     '',
     'Quién es quién: las líneas "Bot o equipo" son del negocio (su bot de WhatsApp o una persona del equipo). Las líneas',
     '"Cliente" son de la persona que analizás. Que el negocio use un bot no dice nada sobre el cliente.',
@@ -93,6 +105,11 @@ function validar(obj, { mensajesCliente = Infinity } = {}) {
     }
   }
   if (!r.resumen || !r.motivo || !r.proximo_paso) throw new Error('El copiloto devolvió una respuesta incompleta');
+  // La etapa es opcional: si no viene o no se entiende, el análisis igual sirve.
+  const etapa = String(obj.etapa_sugerida || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ó/g, 'o');
+  r.etapa_sugerida = ETAPAS.includes(etapa) ? etapa : null;
+  r.etapa_motivo = r.etapa_sugerida ? sinPorcentajes(limpiar(obj.etapa_motivo, 300)) : null;
+  if (r.etapa_motivo && mensajesCliente < MIN_MENSAJES_PARA_BOT) r.etapa_motivo = sinBotDudoso(r.etapa_motivo) || null;
   return r;
 }
 
@@ -115,8 +132,10 @@ async function analizar({ historia, contexto, negocio, mensajesCliente = null, f
           termometro: { type: 'STRING', enum: TERMOMETROS },
           motivo: { type: 'STRING' },
           proximo_paso: { type: 'STRING' },
+          etapa_sugerida: { type: 'STRING', enum: SUGERENCIAS },
+          etapa_motivo: { type: 'STRING' },
         },
-        required: ['resumen', 'termometro', 'motivo', 'proximo_paso'],
+        required: ['resumen', 'termometro', 'motivo', 'proximo_paso', 'etapa_sugerida', 'etapa_motivo'],
       },
     },
   };
@@ -149,4 +168,4 @@ async function analizar({ historia, contexto, negocio, mensajesCliente = null, f
   return { ...v, modelo: cfg.modelo, tokens: datos?.usageMetadata?.totalTokenCount || null };
 }
 
-module.exports = { TERMOMETROS, config, huella, mesActual, usados, sumarUso, instrucciones, validar, analizar, sinBotDudoso, MIN_MENSAJES_PARA_BOT };
+module.exports = { TERMOMETROS, ETAPAS, SUGERENCIAS, VERSION_PEDIDO, config, huella, mesActual, usados, sumarUso, instrucciones, validar, analizar, sinBotDudoso, MIN_MENSAJES_PARA_BOT };

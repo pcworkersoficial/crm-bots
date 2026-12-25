@@ -727,15 +727,14 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   const iaDe = (contactoId) => (contactoId ? db.prepare('SELECT * FROM contacto_ia WHERE contacto_id = ?').get(contactoId) || null : null);
   const logDe = (req) => (e, m) => req.log.warn(e, m);
   app.addHook('preHandler', async (req, rep) => {
-    if (req.url.startsWith('/api/clientes') && req.usuario && !clientesVisible(req.usuario)) {
+    if ((req.url.startsWith('/api/clientes') || req.url.startsWith('/api/embudo')) && req.usuario && !clientesVisible(req.usuario)) {
       return rep.code(403).send({ error: 'La ficha del cliente todavía no está habilitada para tu empresa' });
     }
   });
 
-  app.get('/api/clientes', async (req) => {
-    let bots = botsVisibles(req.usuario);
-    const botId = Number(req.query.bot) || 0;
-    if (botId) bots = bots.filter((b) => b.id === botId);
+  // Lista de clientes de esos bots: lo que dicen las charlas y gestiones más lo que cargó el equipo.
+  // sueltas: suma las fichas cargadas a mano cuya charla ya no aparece en los bots (por ejemplo, muy vieja).
+  async function listaClientes(req, bots, { sueltas = true } = {}) {
     const { personas, errores } = await C.recolectar({ db, bots, evolution, datos, log: logDe(req) });
     // Las charlas del equipo y de los propios bots no son clientes.
     const excl = E.excluidos(db, [...new Set(bots.map((b) => b.empresa_id))], await numerosBots());
@@ -746,8 +745,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
       const c = C.contacto(db, p.empresaId, p.tel);
       return C.resumenPersona(p, c, c && iaDe(c.id));
     });
-    // Fichas cargadas a mano cuya charla ya no aparece en los bots (por ejemplo, muy vieja).
-    if (!botId) {
+    if (sueltas) {
       const empresas = [...new Set(bots.map((b) => b.empresa_id))];
       const nombres = new Map(bots.map((b) => [b.empresa_id, b.empresa]));
       for (const e of empresas) {
@@ -760,7 +758,40 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
       }
     }
     lista.sort((a, b) => (b.ultimo || 0) - (a.ultimo || 0));
+    return { lista, errores, ocultosEquipo };
+  }
+
+  app.get('/api/clientes', async (req) => {
+    let bots = botsVisibles(req.usuario);
+    const botId = Number(req.query.bot) || 0;
+    if (botId) bots = bots.filter((b) => b.id === botId);
+    const { lista, errores, ocultosEquipo } = await listaClientes(req, bots, { sueltas: !botId });
     return { clientes: lista.slice(0, 600), errores, etapas: C.ETAPAS, ocultosEquipo };
+  });
+
+  // ---------- Embudo: los negocios de una empresa por etapa ----------
+  // Las tarjetas son los clientes con etapa cargada; "para clasificar" son los que charlaron en los últimos 30 días
+  // y todavía no tienen etapa (primero los que el copiloto ya sugirió). Los contadores salen solo del SQLite del panel.
+  const DIAS_CLASIFICAR = 30;
+  app.get('/api/embudo', async (req, rep) => {
+    const bots = botsVisibles(req.usuario);
+    const empresas = [...new Map(bots.map((b) => [b.empresa_id, { id: b.empresa_id, nombre: b.empresa }])).values()]
+      .sort((a, b) => a.nombre.localeCompare(b.nombre));
+    if (!empresas.length) return { empresas: [], empresaId: null, tarjetas: [], clasificar: [], contadores: C.contadoresEmbudo([]), etapas: C.ETAPAS, motivos: C.MOTIVOS_PERDIDA, errores: [] };
+    const pedida = Number(req.query.empresa) || 0;
+    const empresa = pedida ? empresas.find((e) => e.id === pedida) : empresas[0];
+    if (!empresa || !A.puedeVerEmpresa(req.usuario, empresa.id)) return falla(rep, 404, 'No existe esa empresa');
+    const { lista, errores } = await listaClientes(req, bots.filter((b) => b.empresa_id === empresa.id));
+    const tarjetas = lista.filter((c) => c.etapa);
+    const desde = Date.now() - DIAS_CLASIFICAR * 86400000;
+    const clasificar = lista.filter((c) => !c.etapa && c.ultimo && c.ultimo >= desde)
+      .sort((a, b) => (b.sugerida ? 1 : 0) - (a.sugerida ? 1 : 0) || (b.ultimo || 0) - (a.ultimo || 0))
+      .slice(0, 40);
+    const filas = db.prepare('SELECT etapa, monto, motivo_perdida, etapa_desde FROM contactos WHERE empresa_id = ?').all(empresa.id);
+    return {
+      empresas, empresaId: empresa.id, tarjetas, clasificar, contadores: C.contadoresEmbudo(filas),
+      etapas: C.ETAPAS, motivos: C.MOTIVOS_PERDIDA, errores,
+    };
   });
 
   // Valida empresa y teléfono de la ruta. Devuelve { empresa, tel } o null (y ya contestó el error).
@@ -802,9 +833,12 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     return { empresa, tel, p, c, bots, items, equipo, avisos: errores.map((e) => 'No pude leer ' + e + '.').concat(avisos) };
   }
 
-  const vistaIa = (ia, items) => (ia ? {
+  // La etapa sugerida solo se muestra si es distinta de la que ya cargó el equipo.
+  const vistaIa = (ia, items, c) => (ia ? {
     resumen: ia.resumen, termometro: ia.termometro, motivo: ia.motivo, proximoPaso: ia.proximo_paso, modelo: ia.modelo,
     creado: ia.creado, vigente: ia.huella === CP.huella(C.transcripcion(items)),
+    etapaSugerida: ia.etapa_sugerida && ia.etapa_sugerida !== (c?.etapa || null) ? ia.etapa_sugerida : null,
+    etapaMotivo: ia.etapa_sugerida && ia.etapa_sugerida !== (c?.etapa || null) ? ia.etapa_motivo || '' : null,
   } : null);
 
   app.get('/api/clientes/:empresa/:tel', async (req, rep) => {
@@ -818,6 +852,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
       contacto: {
         nombre: c?.nombre || '', email: c?.email || '', organizacion: c?.organizacion || '', localidad: c?.localidad || '',
         etapa: c?.etapa || null, etiquetas: c?.etiquetas || [], actualizado: c?.actualizado || null, actualizadoPor: c?.actualizado_por || null,
+        monto: c?.monto ?? null, motivoPerdida: c?.motivo_perdida || null, motivoNota: c?.motivo_nota || null, etapaDesde: C.msSqlite(c?.etapa_desde),
       },
       // Lo que se sabe sin que nadie lo cargue: sirve de sugerencia en el formulario.
       detectado: { nombre: p.nombre || deWeb('nombre'), email: deWeb('email'), organizacion: deWeb('empresa'), localidad: deWeb('localidad') },
@@ -827,7 +862,8 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
       ultimaActividad: C.ultimaActividad(f.items),
       avisos: f.avisos,
       etapas: C.ETAPAS,
-      ia: vistaIa(iaDe(c && c.id), f.items),
+      motivos: C.MOTIVOS_PERDIDA,
+      ia: vistaIa(iaDe(c && c.id), f.items, c),
       equipo: f.equipo,
       copiloto: { activo: Boolean(cfg.clave), tope: cfg.tope, usados: CP.usados(db, f.empresa.id) },
     };
@@ -837,8 +873,17 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     const r = clienteDeRuta(req, rep); if (!r) return rep;
     const v = C.validarDatos(req.body || {});
     if (v.error) return falla(rep, 400, v.error);
-    C.guardarDatos(db, r.empresa.id, r.tel, v.campos, req.usuario.nombre);
+    const g = C.guardarDatos(db, r.empresa.id, r.tel, v.campos, req.usuario.nombre);
+    if (g.error) return falla(rep, 400, g.error);
     return { ok: true, contacto: C.contacto(db, r.empresa.id, r.tel) };
+  });
+
+  // "No, gracias" a la etapa que sugirió el copiloto: deja de mostrarse hasta el próximo análisis.
+  app.post('/api/clientes/:empresa/:tel/sugerencia/descartar', async (req, rep) => {
+    const r = clienteDeRuta(req, rep); if (!r) return rep;
+    const c = C.contacto(db, r.empresa.id, r.tel);
+    if (c) db.prepare('UPDATE contacto_ia SET etapa_sugerida = NULL, etapa_motivo = NULL WHERE contacto_id = ?').run(c.id);
+    return { ok: true };
   });
 
   app.post('/api/clientes/:empresa/:tel/notas', async (req, rep) => {
@@ -873,7 +918,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     const huella = CP.huella(historia);
     const id = C.asegurarContacto(db, f.empresa.id, f.tel);
     const previo = iaDe(id);
-    if (previo && previo.huella === huella) return { ia: vistaIa(previo, f.items), repetido: true };
+    if (previo && previo.huella === huella) return { ia: vistaIa(previo, f.items, C.contacto(db, f.empresa.id, f.tel)), repetido: true };
     if (CP.usados(db, f.empresa.id) >= cfg.tope) return falla(rep, 429, `Este mes ya se usaron los ${cfg.tope} análisis del copiloto de ${f.empresa.nombre}`);
     const c = C.contacto(db, f.empresa.id, f.tel);
     const contexto = [
@@ -889,11 +934,13 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     try { r = await CP.analizar({ historia, contexto, negocio, mensajesCliente, fetchFn, cfg }); }
     catch (e) { req.log.warn(e, 'copiloto'); return falla(rep, 502, e.message); }
     CP.sumarUso(db, f.empresa.id);
-    db.prepare(`INSERT INTO contacto_ia (contacto_id, huella, resumen, termometro, motivo, proximo_paso, modelo) VALUES (?, ?, ?, ?, ?, ?, ?)
+    db.prepare(`INSERT INTO contacto_ia (contacto_id, huella, resumen, termometro, motivo, proximo_paso, modelo, etapa_sugerida, etapa_motivo)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (contacto_id) DO UPDATE SET huella = excluded.huella, resumen = excluded.resumen, termometro = excluded.termometro,
-                  motivo = excluded.motivo, proximo_paso = excluded.proximo_paso, modelo = excluded.modelo, creado = datetime('now')`)
-      .run(id, huella, r.resumen, r.termometro, r.motivo, r.proximo_paso, r.modelo);
-    return { ia: vistaIa(iaDe(id), f.items) };
+                  motivo = excluded.motivo, proximo_paso = excluded.proximo_paso, modelo = excluded.modelo,
+                  etapa_sugerida = excluded.etapa_sugerida, etapa_motivo = excluded.etapa_motivo, creado = datetime('now')`)
+      .run(id, huella, r.resumen, r.termometro, r.motivo, r.proximo_paso, r.modelo, r.etapa_sugerida, r.etapa_motivo);
+    return { ia: vistaIa(iaDe(id), f.items, c) };
   });
 
   // Alertas para el administrador general (fallas de n8n en las últimas 24 h).

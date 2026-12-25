@@ -10,6 +10,10 @@ const T = require('./telefonos');
 const G = require('./gestiones');
 
 const ETAPAS = ['consulta', 'presupuesto', 'negociacion', 'ganado', 'perdido'];
+const ETAPAS_ABIERTAS = ['consulta', 'presupuesto', 'negociacion'];
+// Por qué se perdió un negocio (se elige uno; "otro" pide una línea).
+const MOTIVOS_PERDIDA = ['precio', 'no_contesto', 'eligio_otro', 'no_tenemos', 'no_era_cliente', 'otro'];
+const MONTO_MAX = 100000000000; // 100 mil millones: más que eso es un error de tipeo
 const MAX_ETIQUETAS = 12;
 const MAX_WEB_SESIONES = 3;
 const ZONA = process.env.TZ_PANEL || 'America/Argentina/Buenos_Aires';
@@ -116,6 +120,16 @@ function validarDatos(b = {}) {
     if (b.etapa !== null && b.etapa !== '' && !ETAPAS.includes(b.etapa)) return { error: 'Etapa inválida' };
     campos.etapa = b.etapa || null;
   }
+  if (b.monto !== undefined) {
+    const m = parsearMonto(b.monto);
+    if (m === undefined) return { error: 'El monto no es válido (poné solo el número, por ejemplo 150000)' };
+    campos.monto = m;
+  }
+  if (b.motivo_perdida !== undefined) {
+    if (b.motivo_perdida !== null && b.motivo_perdida !== '' && !MOTIVOS_PERDIDA.includes(b.motivo_perdida)) return { error: 'Motivo inválido' };
+    campos.motivo_perdida = b.motivo_perdida || null;
+  }
+  if (b.motivo_nota !== undefined) campos.motivo_nota = texto(b.motivo_nota, 200) || null;
   if (b.etiquetas !== undefined) {
     const lista = Array.isArray(b.etiquetas) ? b.etiquetas : String(b.etiquetas || '').split(',');
     const limpias = [...new Set(lista.map((e) => texto(e, 30).toLowerCase()).filter(Boolean))];
@@ -125,12 +139,73 @@ function validarDatos(b = {}) {
   return { campos };
 }
 
+// Monto en pesos, sin centavos. Acepta 150000, "150.000", "$ 150.000,50" o "1500,5". Vacío = sin monto.
+// Devuelve el número, null (sin monto) o undefined (no se entiende).
+function parsearMonto(v) {
+  if (v === null || v === '') return null;
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && v <= MONTO_MAX ? Math.round(v) : undefined;
+  let t = String(v).replace(/[$\s]/g, '').replace(/^ARS/i, '');
+  if (!t) return null;
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) t = t.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(,\d{3})+$/.test(t)) t = t.replace(/,/g, '');
+  else t = t.replace(',', '.');
+  if (!/^\d+(\.\d+)?$/.test(t)) return undefined;
+  const n = Math.round(Number(t));
+  return n <= MONTO_MAX ? n : undefined;
+}
+
+// Guarda lo que cargó el equipo. Si cambia la etapa, anota desde cuándo y deja el cambio en contacto_etapas.
+// Un negocio perdido necesita motivo; al salir de "perdido" el motivo se borra.
+// Devuelve { ok: true } o { error }.
 function guardarDatos(db, empresaId, tel, campos, por) {
-  const id = asegurarContacto(db, empresaId, tel);
-  const claves = Object.keys(campos);
-  if (!claves.length) return;
-  db.prepare(`UPDATE contactos SET ${claves.map((k) => k + ' = ?').join(', ')}, actualizado_por = ?, actualizado = datetime('now') WHERE id = ?`)
-    .run(...claves.map((k) => campos[k]), por, id);
+  return db.transaction(() => {
+    const id = asegurarContacto(db, empresaId, tel);
+    const antes = db.prepare('SELECT etapa, monto, motivo_perdida, motivo_nota FROM contactos WHERE id = ?').get(id);
+    const c = { ...campos };
+    const etapa = c.etapa !== undefined ? c.etapa : antes.etapa;
+    const cambiaEtapa = c.etapa !== undefined && (c.etapa || null) !== (antes.etapa || null);
+    if (etapa === 'perdido') {
+      const motivo = c.motivo_perdida !== undefined ? c.motivo_perdida : antes.motivo_perdida;
+      if (!motivo) return { error: 'Elegí por qué se perdió' };
+      const nota = c.motivo_nota !== undefined ? c.motivo_nota : antes.motivo_nota;
+      if (motivo === 'otro' && !nota) return { error: 'Contá en una línea por qué se perdió' };
+    } else if (cambiaEtapa || c.motivo_perdida !== undefined) {
+      c.motivo_perdida = null; c.motivo_nota = null;
+    }
+    const claves = Object.keys(c);
+    if (!claves.length) return { ok: true };
+    db.prepare(`UPDATE contactos SET ${claves.map((k) => k + ' = ?').join(', ')}${cambiaEtapa ? ", etapa_desde = datetime('now')" : ''},
+                actualizado_por = ?, actualizado = datetime('now') WHERE id = ?`)
+      .run(...claves.map((k) => c[k]), por, id);
+    if (cambiaEtapa) {
+      const monto = c.monto !== undefined ? c.monto : antes.monto;
+      db.prepare('INSERT INTO contacto_etapas (contacto_id, de, a, monto, por) VALUES (?, ?, ?, ?, ?)').run(id, antes.etapa || null, c.etapa || null, monto ?? null, por);
+    }
+    return { ok: true };
+  })();
+}
+
+// Contadores del embudo: negocios abiertos por etapa (cantidad y monto) y lo cerrado en los últimos `dias`.
+function contadoresEmbudo(filas, { dias = 30, ahora = Date.now() } = {}) {
+  const desde = ahora - dias * 86400000;
+  const porEtapa = Object.fromEntries(ETAPAS.map((e) => [e, { cantidad: 0, monto: 0, sinMonto: 0 }]));
+  const motivos = {};
+  let ganados = 0, perdidos = 0, montoGanado = 0;
+  for (const f of filas) {
+    if (!f.etapa || !porEtapa[f.etapa]) continue;
+    const cerrado = f.etapa === 'ganado' || f.etapa === 'perdido';
+    if (cerrado) {
+      const t = msSqlite(f.etapa_desde);
+      if (t == null || t < desde) continue;
+      if (f.etapa === 'ganado') { ganados += 1; montoGanado += f.monto || 0; }
+      else { perdidos += 1; if (f.motivo_perdida) motivos[f.motivo_perdida] = (motivos[f.motivo_perdida] || 0) + 1; }
+    }
+    const e = porEtapa[f.etapa];
+    e.cantidad += 1;
+    if (f.monto != null) e.monto += f.monto; else e.sinMonto += 1;
+  }
+  const abiertos = ETAPAS_ABIERTAS.reduce((a, k) => ({ cantidad: a.cantidad + porEtapa[k].cantidad, monto: a.monto + porEtapa[k].monto }), { cantidad: 0, monto: 0 });
+  return { dias, porEtapa, abiertos, ganados, perdidos, montoGanado, motivos, cerrados: ganados + perdidos };
 }
 
 function notas(db, contactoId) {
@@ -213,10 +288,16 @@ function resumenPersona(p, c, ia) {
     gestiones: p.gestiones.length, gestionesAbiertas: abiertas,
     etapa: c ? c.etapa : null, etiquetas: c ? c.etiquetas : [],
     termometro: ia ? ia.termometro : null,
+    monto: c && c.monto != null ? c.monto : null,
+    etapaDesde: c ? msSqlite(c.etapa_desde) : null,
+    motivoPerdida: c ? c.motivo_perdida || null : null,
+    motivoNota: c ? c.motivo_nota || null : null,
+    // La etapa que sugiere el copiloto, si es distinta de la que está cargada.
+    sugerida: ia && ia.etapa_sugerida && ia.etapa_sugerida !== (c && c.etapa) ? { etapa: ia.etapa_sugerida, motivo: ia.etapa_motivo || '' } : null,
   };
 }
 
 module.exports = {
-  ETAPAS, tel10, telValido, recolectar, contacto, asegurarContacto, validarDatos, guardarDatos, notas,
+  ETAPAS, ETAPAS_ABIERTAS, MOTIVOS_PERDIDA, parsearMonto, contadoresEmbudo, tel10, telValido, recolectar, contacto, asegurarContacto, validarDatos, guardarDatos, notas,
   lineaDeTiempo, ultimaActividad, transcripcion, mensajesDelCliente, resumenPersona, msSqlite,
 };

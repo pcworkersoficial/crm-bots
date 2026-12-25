@@ -155,7 +155,7 @@
     app.appendChild(barra());
     var main = h('main');
     app.appendChild(main);
-    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else if (vista === 'clientes') clientes(main); else resumen(main);
+    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else if (vista === 'clientes') clientes(main); else if (vista === 'embudo') embudo(main); else resumen(main);
   }
 
   function login() {
@@ -205,7 +205,7 @@
     var esAdmin = yo.rol === 'superadmin' || yo.rol === 'admin';
     return h('header', { class: 'top' }, [
       h('b', { text: 'CRM' }),
-      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), yo.clientes ? tab('clientes', 'Clientes') : null, tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
+      h('nav', {}, [tab('resumen', 'Resumen'), tab('bandeja', 'Charlas'), yo.clientes ? tab('clientes', 'Clientes') : null, yo.clientes ? tab('embudo', 'Embudo') : null, tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         crearBotonInstalar(),
@@ -531,6 +531,52 @@
   // Una persona por empresa y teléfono: junta sus charlas de WhatsApp, del chat web y sus gestiones.
   var ETAPAS_NOMBRE = { consulta: 'Consulta', presupuesto: 'Presupuesto', negociacion: 'Negociación', ganado: 'Ganado', perdido: 'Perdido' };
   var TERMO_NOMBRE = { frio: 'Frío', tibio: 'Tibio', caliente: 'Caliente' };
+  var MOTIVOS_NOMBRE = { precio: 'Por el precio', no_contesto: 'Dejó de contestar', eligio_otro: 'Eligió a otro', no_tenemos: 'No tenemos lo que busca', no_era_cliente: 'No era una venta', otro: 'Otro motivo' };
+  function plata(n) { return n == null ? '' : '$ ' + Number(n).toLocaleString('es-AR', { maximumFractionDigits: 0 }); }
+  function diasDesde(ms) {
+    if (!ms) return '';
+    var d = Math.floor((Date.now() - ms) / 86400000);
+    return d <= 0 ? 'hoy' : d === 1 ? 'hace 1 día' : 'hace ' + d + ' días';
+  }
+
+  // Pasa a un cliente a otra etapa. Ganado pregunta el monto y Perdido el motivo, en una ventanita; las demás van directo.
+  // c: { empresaId, tel, nombre, monto }. listo(contacto) se llama cuando quedó guardado.
+  function cambiarEtapa(c, etapa, listo) {
+    var ruta = '/api/clientes/' + c.empresaId + '/' + c.tel;
+    function guardar(cuerpo, err, boton) {
+      if (boton) boton.disabled = true;
+      return api('PATCH', ruta, cuerpo).then(function (r) { cerrar(); listo(r.contacto); })
+        .catch(function (x) { if (err) { err.textContent = x.message; if (boton) boton.disabled = false; } else window.alert(x.message); });
+    }
+    var fondo = null;
+    function cerrar() { if (fondo && fondo.parentNode) fondo.parentNode.removeChild(fondo); document.removeEventListener('keydown', tecla); }
+    function tecla(e) { if (e.key === 'Escape') cerrar(); }
+    if (etapa !== 'ganado' && etapa !== 'perdido') return guardar({ etapa: etapa || null });
+    var err = h('p', { class: 'error' });
+    var nombre = c.nombre || ('+' + c.tel);
+    var campos = [], leer;
+    if (etapa === 'ganado') {
+      var monto = h('input', { inputmode: 'decimal', placeholder: 'Ej: 150.000', value: c.monto != null ? String(c.monto) : '' });
+      campos = [h('label', { class: 'campo' }, ['¿Por cuánto se cerró? (opcional)', monto])];
+      leer = function () { return { etapa: 'ganado', monto: monto.value.trim() || null }; };
+    } else {
+      var motivo = h('select', {}, [h('option', { value: '', text: 'Elegí el motivo' })]
+        .concat(Object.keys(MOTIVOS_NOMBRE).map(function (k) { return h('option', { value: k, text: MOTIVOS_NOMBRE[k] }); })));
+      var nota = h('input', { placeholder: 'En una línea, qué pasó', maxlength: '200' });
+      var filaNota = h('label', { class: 'campo', hidden: true }, ['¿Qué pasó?', nota]);
+      motivo.addEventListener('change', function () { filaNota.hidden = motivo.value !== 'otro'; });
+      campos = [h('label', { class: 'campo' }, ['¿Por qué se perdió?', motivo]), filaNota];
+      leer = function () { return { etapa: 'perdido', motivo_perdida: motivo.value || null, motivo_nota: nota.value.trim() || null }; };
+    }
+    var ok = h('button', { class: 'btn', type: 'submit', text: etapa === 'ganado' ? 'Marcar como ganado' : 'Marcar como perdido' });
+    var caja = h('form', { class: 'ventana', role: 'dialog', 'aria-modal': 'true', on: { submit: function (e) { e.preventDefault(); guardar(leer(), err, ok); } } }, [
+      h('h3', { text: (etapa === 'ganado' ? 'Ganado: ' : 'Perdido: ') + nombre }),
+    ].concat(campos).concat([err, h('div', { class: 'botones' }, [ok, h('button', { class: 'btn sec', type: 'button', text: 'Cancelar', on: { click: cerrar } })])]));
+    fondo = h('div', { class: 'ventana-fondo', on: { click: function (e) { if (e.target === fondo) cerrar(); } } }, [caja]);
+    document.body.appendChild(fondo);
+    document.addEventListener('keydown', tecla);
+    var primero = caja.querySelector('input,select'); if (primero) primero.focus();
+  }
   var COPILOTO_QUIETO_MS = 30 * 60000; // analiza solo si la charla quedó quieta media hora
   function pildoraTermo(t) { return t ? h('span', { class: 'termo ' + t, text: TERMO_NOMBRE[t] || t }) : null; }
   function botonFicha(empresaId, telefono, clase) {
@@ -716,6 +762,27 @@
       caja.appendChild(h('p', { class: 'cli-motivo', text: ia.motivo }));
       caja.appendChild(h('p', { text: ia.resumen }));
       caja.appendChild(h('div', { class: 'cli-paso' }, [h('small', { text: 'Próximo paso sugerido' }), h('b', { text: ia.proximoPaso })]));
+      if (ia.etapaSugerida) {
+        var errSug = h('p', { class: 'error' });
+        caja.appendChild(h('div', { class: 'cli-sugerida' }, [
+          h('small', { text: 'Etapa que sugiere la IA' }),
+          h('b', { text: ETAPAS_NOMBRE[ia.etapaSugerida] || ia.etapaSugerida }),
+          ia.etapaMotivo ? h('p', { class: 'nota', text: ia.etapaMotivo }) : null,
+          h('div', { class: 'botones' }, [
+            h('button', { class: 'btn chico', text: 'Pasar a ' + (ETAPAS_NOMBRE[ia.etapaSugerida] || ia.etapaSugerida), on: { click: function () {
+              cambiarEtapa({ empresaId: f.empresaId, tel: f.tel, nombre: f.contacto.nombre || f.detectado.nombre, monto: f.contacto.monto }, ia.etapaSugerida, function (c) {
+                if (op.alCambiar) op.alCambiar({ etapa: c.etapa, sugerida: null, monto: c.monto });
+                cargar();
+              });
+            } } }),
+            h('button', { class: 'btn sec chico', text: 'No, gracias', on: { click: function () {
+              api('POST', ruta + '/sugerencia/descartar').then(function () { if (op.alCambiar) op.alCambiar({ sugerida: null }); cargar(); })
+                .catch(function (x) { errSug.textContent = x.message; });
+            } } }),
+          ]),
+          errSug,
+        ]));
+      }
       caja.appendChild(est);
       caja.appendChild(h('p', { class: 'nota chica', text: 'Analizado ' + (ia.creado ? 'el ' + horaUtc(ia.creado) : '') + '. Es una sugerencia de la IA: revisala antes de actuar.' +
         (yo.rol !== 'agente' ? ' Este mes: ' + f.copiloto.usados + ' de ' + f.copiloto.tope + ' análisis.' : '') }));
@@ -731,17 +798,28 @@
       var etapa = h('select', { 'data-campo': 'etapa' }, [h('option', { value: '', text: 'Sin etapa' })]
         .concat(f.etapas.map(function (k) { return h('option', { value: k, text: ETAPAS_NOMBRE[k] || k }); })));
       etapa.value = c.etapa || '';
+      var monto = h('input', { inputmode: 'decimal', value: c.monto != null ? String(c.monto) : '', placeholder: 'Ej: 150.000' });
+      var motivo = h('select', {}, [h('option', { value: '', text: 'Elegí el motivo' })]
+        .concat((f.motivos || Object.keys(MOTIVOS_NOMBRE)).map(function (k) { return h('option', { value: k, text: MOTIVOS_NOMBRE[k] || k }); })));
+      motivo.value = c.motivoPerdida || '';
+      var motivoNota = h('input', { value: c.motivoNota || '', placeholder: 'En una línea, qué pasó', maxlength: '200' });
+      var filaMotivo = h('label', { class: 'campo' }, ['¿Por qué se perdió?', motivo]);
+      var filaNota = h('label', { class: 'campo' }, ['¿Qué pasó?', motivoNota]);
+      function verMotivo() { filaMotivo.hidden = etapa.value !== 'perdido'; filaNota.hidden = etapa.value !== 'perdido' || motivo.value !== 'otro'; }
+      etapa.addEventListener('change', verMotivo); motivo.addEventListener('change', verMotivo); verMotivo();
       var etiquetas = h('input', { value: (c.etiquetas || []).join(', '), placeholder: 'notebook, empresa, urgente' });
       var msj = h('p', { class: 'nota' });
       var guardar = h('button', { class: 'btn chico', text: 'Guardar' });
       var form = h('form', { class: 'cli-card cli-datos', on: { submit: function (e) {
         e.preventDefault();
-        var cuerpo = { etapa: etapa.value || null, etiquetas: etiquetas.value };
+        var cuerpo = { etapa: etapa.value || null, etiquetas: etiquetas.value, monto: monto.value.trim() || null };
+        if (etapa.value === 'perdido') { cuerpo.motivo_perdida = motivo.value || null; cuerpo.motivo_nota = motivoNota.value.trim() || null; }
         Array.prototype.forEach.call(form.querySelectorAll('input[data-campo]'), function (i) { cuerpo[i.getAttribute('data-campo')] = i.value; });
         guardar.disabled = true; msj.className = 'nota'; msj.textContent = 'Guardando…';
         api('PATCH', ruta, cuerpo).then(function (r) {
           msj.className = 'nota bien'; msj.textContent = 'Guardado.';
-          if (op.alCambiar) op.alCambiar({ nombre: r.contacto.nombre || d.nombre || '', etapa: r.contacto.etapa, etiquetas: r.contacto.etiquetas });
+          if (op.alCambiar) op.alCambiar({ nombre: r.contacto.nombre || d.nombre || '', etapa: r.contacto.etapa, etiquetas: r.contacto.etiquetas, monto: r.contacto.monto });
+          monto.value = r.contacto.monto != null ? String(r.contacto.monto) : '';
           var t = panel.querySelector('.quien b'); if (t) t.textContent = r.contacto.nombre || d.nombre || ('+' + (f.numero || f.tel));
           etiquetas.value = r.contacto.etiquetas.join(', ');
         }).catch(function (x) { msj.className = 'nota alerta'; msj.textContent = x.message; })
@@ -750,6 +828,8 @@
         h('div', { class: 'cli-card-cab' }, [h('h4', { text: 'Datos' })]),
         campo('Nombre', 'nombre', c.nombre, d.nombre),
         h('label', { class: 'campo' }, ['Etapa', etapa]),
+        filaMotivo, filaNota,
+        h('label', { class: 'campo' }, ['Monto del negocio en pesos (opcional)', monto]),
         h('label', { class: 'campo' }, ['Etiquetas (separadas por coma)', etiquetas]),
         campo('Correo', 'email', c.email, d.email, 'email'),
         campo('Empresa o institución', 'organizacion', c.organizacion, d.organizacion),
@@ -819,6 +899,145 @@
       return sec;
     }
 
+    cargar();
+  }
+
+  // ---------- Embudo: los negocios de la empresa por etapa ----------
+  // Tablero con una columna por etapa. Se mueve una tarjeta arrastrándola o con "Mover a…".
+  // Abajo, los que charlaron hace poco y todavía no tienen etapa (con la sugerencia del copiloto si la hay).
+  var DIAS_CERRADOS = 30;
+  var embudoEmpresa = null;
+  function embudo(main) {
+    try { embudoEmpresa = embudoEmpresa || Number(localStorage.getItem('embudo-empresa')) || null; } catch (e) { /* sin localStorage */ }
+    var cont = h('div', { class: 'admin embudo' });
+    main.appendChild(cont);
+    var selEmpresa = h('select', { 'aria-label': 'Empresa', hidden: true });
+    var btn = h('button', { class: 'btn sec', text: 'Actualizar', on: { click: function () { cargar(); } } });
+    cont.appendChild(h('div', { class: 'res-cab' }, [h('h2', { text: 'Embudo' }), h('div', { class: 'res-acc' }, [selEmpresa, btn])]));
+    var aviso = h('p', { class: 'nota alerta' });
+    var kpis = h('div', { class: 'kpis' });
+    var tablero = h('div', { class: 'tablero' }, [h('p', { class: 'cargando', text: 'Armando el embudo…' })]);
+    var clasif = h('section', { class: 'emb-clasificar' });
+    cont.appendChild(aviso); cont.appendChild(kpis); cont.appendChild(tablero); cont.appendChild(clasif);
+    var datos = null, verViejos = {}, arrastrando = null;
+
+    selEmpresa.addEventListener('change', function () {
+      embudoEmpresa = Number(selEmpresa.value) || null;
+      try { localStorage.setItem('embudo-empresa', String(embudoEmpresa || '')); } catch (e) { /* nada */ }
+      cargar();
+    });
+
+    function cargar() {
+      btn.disabled = true;
+      api('GET', '/api/embudo' + (embudoEmpresa ? '?empresa=' + embudoEmpresa : '')).then(function (r) {
+        datos = r;
+        embudoEmpresa = r.empresaId;
+        selEmpresa.textContent = '';
+        r.empresas.forEach(function (e) { selEmpresa.appendChild(h('option', { value: e.id, text: e.nombre })); });
+        selEmpresa.value = String(r.empresaId || '');
+        selEmpresa.hidden = r.empresas.length < 2;
+        aviso.textContent = r.errores && r.errores.length ? 'No pude leer: ' + r.errores.join(', ') + '. Puede faltar el último mensaje de algunos clientes.' : '';
+        dibujar();
+      }).catch(function (x) {
+        if (x.datos && x.datos.error && /empresa/.test(x.datos.error) && embudoEmpresa) { embudoEmpresa = null; return cargar(); }
+        tablero.textContent = ''; tablero.appendChild(h('div', { class: 'vacio', text: x.message }));
+      }).finally(function () { btn.disabled = false; });
+    }
+
+    function recienCerrado(t) { return t.etapaDesde && Date.now() - t.etapaDesde <= DIAS_CERRADOS * 86400000; }
+
+    function dibujar() {
+      var c = datos.contadores;
+      kpis.textContent = '';
+      var motivoTop = Object.keys(c.motivos || {}).sort(function (a, b) { return c.motivos[b] - c.motivos[a]; })[0];
+      [
+        ['En curso', c.abiertos.cantidad, c.abiertos.monto ? plata(c.abiertos.monto) + ' en juego' : 'Sin montos cargados'],
+        ['Ganados · 30 días', c.ganados, c.montoGanado ? plata(c.montoGanado) : (c.ganados ? 'Sin montos cargados' : '')],
+        ['Perdidos · 30 días', c.perdidos, motivoTop ? 'Más común: ' + (MOTIVOS_NOMBRE[motivoTop] || motivoTop).toLowerCase() : ''],
+        ['Cerrados · 30 días', c.cerrados ? c.ganados + ' de ' + c.cerrados : '—', c.cerrados ? 'ganados de los que se cerraron' : 'Todavía no se cerró ninguno'],
+      ].forEach(function (k) { kpis.appendChild(h('div', { class: 'kpi' }, [h('small', { text: k[0] }), h('b', { text: String(k[1]) }), h('span', { class: 'nota', text: k[2] })])); });
+
+      tablero.textContent = '';
+      datos.etapas.forEach(function (et) {
+        var todas = datos.tarjetas.filter(function (t) { return t.etapa === et; });
+        var cerrada = et === 'ganado' || et === 'perdido';
+        var visibles = cerrada && !verViejos[et] ? todas.filter(recienCerrado) : todas;
+        visibles.sort(function (a, b) { return (b.etapaDesde || 0) - (a.etapaDesde || 0); });
+        var suma = visibles.reduce(function (s, t) { return s + (t.monto || 0); }, 0);
+        var col = h('section', { class: 'col col-' + et, 'data-etapa': et }, [
+          h('div', { class: 'col-cab' }, [h('b', { text: ETAPAS_NOMBRE[et] }), h('span', { class: 'tag', text: String(visibles.length) }), h('small', { class: 'nota', text: suma ? plata(suma) : '' })]),
+        ]);
+        var lista = h('div', { class: 'col-lista' });
+        col.appendChild(lista);
+        if (!visibles.length) lista.appendChild(h('p', { class: 'nota col-vacia', text: cerrada ? 'Nada en los últimos ' + DIAS_CERRADOS + ' días.' : 'Sin clientes en esta etapa.' }));
+        visibles.forEach(function (t) { lista.appendChild(tarjeta(t)); });
+        var viejos = todas.length - todas.filter(recienCerrado).length;
+        if (cerrada && viejos) {
+          lista.appendChild(h('button', { class: 'btn sec chico', text: verViejos[et] ? 'Ver solo los últimos ' + DIAS_CERRADOS + ' días' : 'Ver ' + viejos + ' anteriores', on: { click: function () {
+            verViejos[et] = !verViejos[et]; dibujar();
+          } } }));
+        }
+        col.addEventListener('dragover', function (e) { if (arrastrando) { e.preventDefault(); col.classList.add('soltar'); } });
+        col.addEventListener('dragleave', function () { col.classList.remove('soltar'); });
+        col.addEventListener('drop', function (e) {
+          e.preventDefault(); col.classList.remove('soltar');
+          var t = arrastrando; arrastrando = null;
+          if (t && t.etapa !== et) mover(t, et);
+        });
+        tablero.appendChild(col);
+      });
+
+      clasif.textContent = '';
+      clasif.appendChild(h('h3', { text: 'Para clasificar' }));
+      clasif.appendChild(h('p', { class: 'nota', text: 'Charlaron en los últimos 30 días y todavía no tienen etapa. Primero los que la IA ya miró.' }));
+      if (!datos.clasificar.length) clasif.appendChild(h('p', { class: 'nota', text: 'No queda nadie por clasificar.' }));
+      datos.clasificar.forEach(function (t) { clasif.appendChild(filaClasificar(t)); });
+    }
+
+    function nombreDe(t) { return t.nombre || ('+' + (t.numero || t.tel)); }
+    function abrirFicha(t) { fichaLuego = { empresa: t.empresaId, tel: t.tel }; vista = 'clientes'; pintar(); }
+    function selectorMover(t, texto) {
+      var sel = h('select', { class: 'mover', 'aria-label': 'Mover a otra etapa' }, [h('option', { value: '', text: texto })]
+        .concat(datos.etapas.filter(function (e) { return e !== t.etapa; }).map(function (e) { return h('option', { value: e, text: ETAPAS_NOMBRE[e] }); }))
+        .concat(t.etapa ? [h('option', { value: '-', text: 'Sacar del embudo' })] : []));
+      sel.addEventListener('change', function () { var v = sel.value; sel.value = ''; if (v) mover(t, v === '-' ? null : v); });
+      return sel;
+    }
+    function botonSugerida(t) {
+      if (!t.sugerida) return null;
+      return h('div', { class: 'emb-sug' }, [
+        h('span', { text: 'La IA sugiere: ' }), h('b', { text: ETAPAS_NOMBRE[t.sugerida.etapa] || t.sugerida.etapa }),
+        h('button', { class: 'btn chico', text: 'Pasar', title: t.sugerida.motivo || '', on: { click: function (e) { e.stopPropagation(); mover(t, t.sugerida.etapa); } } }),
+      ]);
+    }
+    function tarjeta(t) {
+      var card = h('article', { class: 'emb-card', draggable: 'true' }, [
+        h('button', { class: 'emb-nombre', text: nombreDe(t), title: 'Abrir la ficha', on: { click: function () { abrirFicha(t); } } }),
+        h('div', { class: 'emb-linea' }, [t.monto != null ? h('b', { class: 'emb-monto', text: plata(t.monto) }) : null, pildoraTermo(t.termometro),
+          h('small', { class: 'nota', text: (t.etapa === 'ganado' || t.etapa === 'perdido' ? '' : 'En la etapa ') + diasDesde(t.etapaDesde) })]),
+        t.etapa === 'perdido' && t.motivoPerdida ? h('p', { class: 'nota emb-motivo', text: (MOTIVOS_NOMBRE[t.motivoPerdida] || t.motivoPerdida) + (t.motivoNota ? ': ' + t.motivoNota : '') }) : null,
+        t.ultimoTexto ? h('p', { class: 'emb-ultimo', text: (t.ultimoDeMi ? 'Bot/equipo: ' : '') + t.ultimoTexto }) : null,
+        botonSugerida(t),
+        selectorMover(t, 'Mover a…'),
+      ]);
+      card.addEventListener('dragstart', function (e) { arrastrando = t; card.classList.add('moviendo'); try { e.dataTransfer.setData('text/plain', t.tel); e.dataTransfer.effectAllowed = 'move'; } catch (x) { /* nada */ } });
+      card.addEventListener('dragend', function () { card.classList.remove('moviendo'); arrastrando = null; });
+      return card;
+    }
+    function filaClasificar(t) {
+      return h('div', { class: 'emb-fila' }, [
+        h('div', { class: 'emb-fila-txt' }, [
+          h('button', { class: 'emb-nombre', text: nombreDe(t), on: { click: function () { abrirFicha(t); } } }),
+          h('small', { class: 'nota', text: ' · ' + hace(Math.floor(t.ultimo / 1000)) }),
+          t.ultimoTexto ? h('p', { class: 'emb-ultimo', text: (t.ultimoDeMi ? 'Bot/equipo: ' : '') + t.ultimoTexto }) : null,
+          t.sugerida && t.sugerida.motivo ? h('p', { class: 'nota', text: 'IA: ' + t.sugerida.motivo }) : null,
+        ]),
+        h('div', { class: 'emb-fila-acc' }, [pildoraTermo(t.termometro), botonSugerida(t), selectorMover(t, 'Poner en…')]),
+      ]);
+    }
+    function mover(t, etapa) {
+      cambiarEtapa(t, etapa, function () { cargar(); });
+    }
     cargar();
   }
 

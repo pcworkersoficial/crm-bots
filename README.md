@@ -170,6 +170,24 @@ con el motivo y el próximo paso sugerido. Nunca le manda nada al cliente y no d
 - Necesita `GEMINI_API_KEY` en el `.env` (clave de Google AI Studio). Sin clave, el copiloto queda apagado y la ficha
   anda igual. Modelo: `COPILOTO_MODELO` (por defecto `gemini-3.5-flash-lite`).
 
+## Embudo
+
+La pestaña **Embudo** (la ve quien ve Clientes) muestra los negocios de una empresa en cinco columnas: consulta,
+presupuesto, negociación, ganado y perdido. Arriba, los contadores: negocios en curso y plata en juego, ganados y
+perdidos de los últimos 30 días (con el motivo más común) y cuántos se ganaron de los que se cerraron.
+
+- Las tarjetas se mueven arrastrándolas o con *Mover a…* (en el celu). Pasar a **ganado** pregunta el monto y pasar a
+  **perdido** pide el motivo (precio, dejó de contestar, eligió a otro, no tenemos lo que busca, no era una venta u
+  otro, con una línea). Al salir de perdido el motivo se borra.
+- Ganado y perdido muestran los últimos 30 días; los anteriores se ven con un botón.
+- **Para clasificar**: los que charlaron en los últimos 30 días y no tienen etapa, primero los que la IA ya miró.
+- El copiloto ahora también **sugiere la etapa** con el motivo. Se muestra en la ficha y en el embudo solo si es
+  distinta de la cargada, y nunca se aplica sola: *Pasar* la confirma y *No, gracias* la descarta hasta el próximo análisis.
+- Cada cambio de etapa queda en `contacto_etapas` (de, a, monto, quién y cuándo). El monto (pesos, sin centavos),
+  el motivo y desde cuándo está en la etapa viven en `contactos`. Los contadores salen solo del SQLite del panel.
+- Como cambió lo que se le pide al modelo, los análisis guardados aparecen "con novedades" y se rehacen la próxima vez
+  que se abre cada ficha (respetando el tope del mes).
+
 ## Reconectar el WhatsApp de un bot
 
 En **Administrar → Conexión de WhatsApp** se ve el estado de cada bot (también Lara y Mateo, que no son de la

@@ -151,6 +151,25 @@ const MIGRACIONES = [
   `ALTER TABLE bots ADD COLUMN catalogo TEXT;
    ALTER TABLE bots ADD COLUMN catalogo_token TEXT;
    ALTER TABLE bots ADD COLUMN catalogo_actualizado TEXT;`,
+  // Embudo: monto del negocio (pesos, sin centavos), motivo cuando se pierde y desde cuándo está en la etapa.
+  // contacto_etapas guarda cada cambio de etapa (quién y cuándo). contacto_ia suma la etapa que sugiere el copiloto.
+  `ALTER TABLE contactos ADD COLUMN monto INTEGER;
+   ALTER TABLE contactos ADD COLUMN motivo_perdida TEXT;
+   ALTER TABLE contactos ADD COLUMN motivo_nota TEXT;
+   ALTER TABLE contactos ADD COLUMN etapa_desde TEXT;
+   UPDATE contactos SET etapa_desde = actualizado WHERE etapa IS NOT NULL;
+   ALTER TABLE contacto_ia ADD COLUMN etapa_sugerida TEXT;
+   ALTER TABLE contacto_ia ADD COLUMN etapa_motivo TEXT;
+   CREATE TABLE contacto_etapas (
+     id INTEGER PRIMARY KEY,
+     contacto_id INTEGER NOT NULL REFERENCES contactos(id) ON DELETE CASCADE,
+     de TEXT,
+     a TEXT,
+     monto INTEGER,
+     por TEXT,
+     cuando TEXT NOT NULL DEFAULT (datetime('now'))
+   );
+   CREATE INDEX contacto_etapas_contacto ON contacto_etapas (contacto_id);`,
 ];
 
 function migrar(db) {

@@ -252,3 +252,133 @@ test('transcripción: recorta lo más viejo y deja lo nuevo al final', () => {
   assert.match(t, /mensaje número 399/);
   assert.ok(!/mensaje número 0 /.test(t));
 });
+
+// ---------- Embudo ----------
+test('embudo: monto en pesos escrito de varias formas', () => {
+  assert.equal(C.parsearMonto('150.000'), 150000);
+  assert.equal(C.parsearMonto('$ 1.250.000,50'), 1250001);
+  assert.equal(C.parsearMonto(85000), 85000);
+  assert.equal(C.parsearMonto(''), null);
+  assert.equal(C.parsearMonto('mucho'), undefined);
+  assert.equal(C.parsearMonto(-5), undefined);
+});
+
+test('embudo: cambiar de etapa anota desde cuándo y el historial; perdido pide motivo', async () => {
+  const { db, app } = armar();
+  usuario(db, { email: 'jp@x.com', rol: 'superadmin' });
+  const s = await entrar(app, 'jp@x.com');
+  const ruta = '/api/clientes/1/1155551234';
+  assert.equal((await pedir(app, s, 'PATCH', ruta, { etapa: 'presupuesto', monto: '85.000' })).statusCode, 200);
+  assert.equal((await pedir(app, s, 'PATCH', ruta, { monto: 'muchísimo' })).statusCode, 400);
+  // Perdido sin motivo no; con "otro" hace falta una línea.
+  const sinMotivo = await pedir(app, s, 'PATCH', ruta, { etapa: 'perdido' });
+  assert.equal(sinMotivo.statusCode, 400);
+  assert.match(sinMotivo.json().error, /por qué se perdió/);
+  assert.equal((await pedir(app, s, 'PATCH', ruta, { etapa: 'perdido', motivo_perdida: 'otro' })).statusCode, 400);
+  assert.equal((await pedir(app, s, 'PATCH', ruta, { etapa: 'perdido', motivo_perdida: 'inventado' })).statusCode, 400);
+  const ok = await pedir(app, s, 'PATCH', ruta, { etapa: 'perdido', motivo_perdida: 'precio' });
+  assert.equal(ok.statusCode, 200, ok.body);
+  let f = (await pedir(app, s, 'GET', ruta)).json();
+  assert.equal(f.contacto.monto, 85000);
+  assert.equal(f.contacto.motivoPerdida, 'precio');
+  assert.ok(f.contacto.etapaDesde > 0);
+  assert.deepEqual(f.motivos, C.MOTIVOS_PERDIDA);
+  // Vuelve a negociación: el motivo se borra. Guardar sin cambiar la etapa no suma historial.
+  await pedir(app, s, 'PATCH', ruta, { etapa: 'negociacion' });
+  await pedir(app, s, 'PATCH', ruta, { etapa: 'negociacion', nombre: 'Carla' });
+  f = (await pedir(app, s, 'GET', ruta)).json();
+  assert.equal(f.contacto.motivoPerdida, null);
+  const hist = db.prepare('SELECT de, a, monto, por FROM contacto_etapas ORDER BY id').all();
+  assert.deepEqual(hist.map((x) => [x.de, x.a]), [[null, 'presupuesto'], ['presupuesto', 'perdido'], ['perdido', 'negociacion']]);
+  assert.equal(hist[1].monto, 85000);
+  assert.equal(hist[0].por, 'jp');
+});
+
+test('embudo: tarjetas por etapa, clientes para clasificar y contadores de 30 días', async () => {
+  const realNow = Date.now;
+  Date.now = () => Date.parse('2026-12-25T12:00:00Z');
+  try {
+    const { db, app } = armar();
+    usuario(db, { email: 'jp@x.com', rol: 'superadmin' });
+    usuario(db, { email: 'hernan@x.com', rol: 'admin', empresa: 2 });
+    const s = await entrar(app, 'jp@x.com');
+    await pedir(app, s, 'PATCH', '/api/clientes/1/1155551234', { etapa: 'presupuesto', monto: 85000 });
+    await pedir(app, s, 'PATCH', '/api/clientes/1/1199998888', { nombre: 'Viejo', etapa: 'ganado', monto: 40000 });
+    // Un ganado de hace dos meses no cuenta en los 30 días.
+    await pedir(app, s, 'PATCH', '/api/clientes/1/1188887777', { nombre: 'Más viejo', etapa: 'ganado', monto: 99000 });
+    db.prepare("UPDATE contactos SET etapa_desde = '2026-10-01 10:00:00' WHERE tel = '1188887777'").run();
+    const r = await pedir(app, s, 'GET', '/api/embudo?empresa=1');
+    assert.equal(r.statusCode, 200, r.body);
+    const e = r.json();
+    assert.equal(e.empresaId, 1);
+    assert.deepEqual(e.empresas.map((x) => x.nombre), ['Herlam', 'PC Workers']);
+    assert.deepEqual(e.tarjetas.map((t) => t.tel).sort(), ['1155551234', '1188887777', '1199998888']);
+    assert.equal(e.tarjetas.find((t) => t.tel === '1155551234').monto, 85000);
+    // Diego charló el 22/12 y no tiene etapa: queda para clasificar.
+    assert.deepEqual(e.clasificar.map((c) => c.tel), ['1166667777']);
+    assert.equal(e.contadores.abiertos.cantidad, 1);
+    assert.equal(e.contadores.abiertos.monto, 85000);
+    assert.equal(e.contadores.ganados, 1);
+    assert.equal(e.contadores.montoGanado, 40000);
+    // Sin empresa elegida, la primera por nombre. Hernán solo ve Herlam.
+    assert.equal((await pedir(app, s, 'GET', '/api/embudo')).json().empresaId, 2);
+    process.env.CLIENTES_PARA_TODOS = '1';
+    const sh = await entrar(app, 'hernan@x.com');
+    assert.equal((await pedir(app, sh, 'GET', '/api/embudo?empresa=1')).statusCode, 404);
+    assert.deepEqual((await pedir(app, sh, 'GET', '/api/embudo')).json().empresas.map((x) => x.id), [2]);
+    delete process.env.CLIENTES_PARA_TODOS;
+    assert.equal((await pedir(app, sh, 'GET', '/api/embudo')).statusCode, 403);
+  } finally { Date.now = realNow; delete process.env.CLIENTES_PARA_TODOS; }
+});
+
+test('embudo: el copiloto sugiere la etapa, se muestra si es otra y se puede descartar', async () => {
+  process.env.GEMINI_API_KEY = 'clave-de-prueba';
+  try {
+    const { db, app, llamadasGemini } = armar({ gemini: { resumen: 'Pidió precio y se le pasó.', termometro: 'tibio', motivo: 'Pidió precio.',
+      proximo_paso: 'Escribile mañana.', etapa_sugerida: 'presupuesto', etapa_motivo: 'Ya se le pasó el precio del diagnóstico.' } });
+    usuario(db, { email: 'jp@x.com', rol: 'superadmin' });
+    const s = await entrar(app, 'jp@x.com');
+    const ruta = '/api/clientes/1/1155551234';
+    const r = (await pedir(app, s, 'POST', ruta + '/copiloto')).json();
+    assert.equal(r.ia.etapaSugerida, 'presupuesto');
+    assert.match(llamadasGemini[0].cuerpo.systemInstruction.parts[0].text, /etapa_sugerida/);
+    assert.ok(llamadasGemini[0].cuerpo.generationConfig.responseSchema.properties.etapa_sugerida.enum.includes('ninguna'));
+    let l = (await pedir(app, s, 'GET', '/api/clientes')).json();
+    assert.deepEqual(l.clientes.find((c) => c.tel === '1155551234' && c.empresaId === 1).sugerida, { etapa: 'presupuesto', motivo: 'Ya se le pasó el precio del diagnóstico.' });
+    // Si el equipo ya la puso en esa etapa, no se sugiere más.
+    await pedir(app, s, 'PATCH', ruta, { etapa: 'presupuesto' });
+    assert.equal((await pedir(app, s, 'GET', ruta)).json().ia.etapaSugerida, null);
+    // Otra etapa: se muestra; "no, gracias" la saca.
+    await pedir(app, s, 'PATCH', ruta, { etapa: 'consulta' });
+    assert.equal((await pedir(app, s, 'GET', ruta)).json().ia.etapaSugerida, 'presupuesto');
+    assert.equal((await pedir(app, s, 'POST', ruta + '/sugerencia/descartar')).statusCode, 200);
+    assert.equal((await pedir(app, s, 'GET', ruta)).json().ia.etapaSugerida, null);
+    l = (await pedir(app, s, 'GET', '/api/clientes')).json();
+    assert.equal(l.clientes.find((c) => c.tel === '1155551234' && c.empresaId === 1).sugerida, null);
+  } finally { delete process.env.GEMINI_API_KEY; }
+});
+
+test('embudo: la etapa sugerida es opcional y se normaliza', () => {
+  const base = { resumen: 'x.', termometro: 'tibio', motivo: 'x.', proximo_paso: 'x.' };
+  assert.equal(CP.validar({ ...base, etapa_sugerida: 'Negociación', etapa_motivo: 'Pide descuento.' }).etapa_sugerida, 'negociacion');
+  assert.equal(CP.validar({ ...base, etapa_sugerida: 'ninguna', etapa_motivo: 'Es un reclamo.' }).etapa_sugerida, null);
+  assert.equal(CP.validar(base).etapa_sugerida, null);
+});
+
+test('embudo: contadores', () => {
+  const ahora = Date.parse('2026-12-25T12:00:00Z');
+  const c = C.contadoresEmbudo([
+    { etapa: 'consulta', monto: null, etapa_desde: '2026-12-20 10:00:00' },
+    { etapa: 'negociacion', monto: 200000, etapa_desde: '2026-12-20 10:00:00' },
+    { etapa: 'ganado', monto: 50000, etapa_desde: '2026-12-10 10:00:00' },
+    { etapa: 'perdido', monto: 30000, motivo_perdida: 'precio', etapa_desde: '2026-12-11 10:00:00' },
+    { etapa: 'perdido', monto: null, motivo_perdida: 'precio', etapa_desde: '2026-09-11 10:00:00' },
+    { etapa: null },
+  ], { ahora });
+  assert.deepEqual(c.abiertos, { cantidad: 2, monto: 200000 });
+  assert.equal(c.porEtapa.consulta.sinMonto, 1);
+  assert.equal(c.ganados, 1);
+  assert.equal(c.perdidos, 1);
+  assert.deepEqual(c.motivos, { precio: 1 });
+  assert.equal(c.cerrados, 2);
+});
