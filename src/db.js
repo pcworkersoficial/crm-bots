@@ -180,6 +180,30 @@ const MIGRACIONES = [
      creado TEXT NOT NULL DEFAULT (datetime('now')),
      PRIMARY KEY (empresa_id, semana)
    );`,
+  // Seguimientos: tareas con fecha en la ficha del cliente (vence en UTC 'YYYY-MM-DD HH:MM:SS').
+  // asignado_id NULL = de cualquiera de la empresa. hecho NULL = pendiente. avisado = cuándo salió el aviso de vencido.
+  // alertas_calientes: último aviso de "cliente caliente sin respuesta" por cliente (desde = ms del mensaje o gestión
+  // que quedó sin respuesta), así cada espera avisa una sola vez.
+  `CREATE TABLE seguimientos (
+     id INTEGER PRIMARY KEY,
+     contacto_id INTEGER NOT NULL REFERENCES contactos(id) ON DELETE CASCADE,
+     texto TEXT NOT NULL,
+     vence TEXT NOT NULL,
+     asignado_id INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+     por TEXT,
+     usuario_id INTEGER,
+     hecho TEXT,
+     hecho_por TEXT,
+     avisado TEXT,
+     creado TEXT NOT NULL DEFAULT (datetime('now'))
+   );
+   CREATE INDEX seguimientos_pendientes ON seguimientos (hecho, vence);
+   CREATE INDEX seguimientos_contacto ON seguimientos (contacto_id);
+   CREATE TABLE alertas_calientes (
+     contacto_id INTEGER PRIMARY KEY REFERENCES contactos(id) ON DELETE CASCADE,
+     desde INTEGER NOT NULL,
+     avisado TEXT NOT NULL DEFAULT (datetime('now'))
+   );`,
 ];
 
 function migrar(db) {

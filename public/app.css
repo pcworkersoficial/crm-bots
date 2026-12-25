@@ -340,3 +340,42 @@ tr.auto td{color:var(--suave)}
 .sem-temas li:last-child,.sem-lista li:last-child{border-bottom:0}
 .sem-temas b{white-space:nowrap;color:var(--suave);font-weight:500}
 .sem-destacado{margin:8px 0 0}
+
+/* Seguimientos y alertas */
+.top nav .contador{display:inline-block;min-width:18px;margin-left:6px;padding:0 5px;border-radius:99px;background:var(--error);color:#1a0505;font-size:11px;font-weight:700;line-height:18px;text-align:center}
+label.check{display:flex;align-items:center;gap:8px;margin:8px 0;color:var(--texto);font-size:14px;cursor:pointer}
+label.check input{width:auto;margin:0}
+input.corto{max-width:140px}
+.tag.seg{border-color:rgba(56,189,248,.5);color:#7dd3fc}
+.tag.seg.vencido{border-color:rgba(248,113,113,.6);color:#FCA5A5;background:rgba(248,113,113,.12)}
+.cli-seg .seg-form{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+.seg-rapidos{display:flex;flex-wrap:wrap;gap:6px}
+.seg-cuando-form{display:grid;grid-template-columns:1fr 110px;gap:8px}
+.seg-cuando-form select{grid-column:1/-1}
+.seg-fila{display:flex;align-items:flex-start;gap:10px;padding:10px 0;border-top:1px solid var(--borde)}
+.seg-fila:first-of-type{border-top:0}
+.seg-fila .seg-txt{flex:1;min-width:0}
+.seg-fila .seg-txt p{margin:0 0 2px;overflow-wrap:anywhere}
+.seg-fila .seg-acc{display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+.seg-fila .seg-acc select{padding:6px 8px;font-size:13px;width:auto}
+.seg-fila.hecho .seg-txt p{text-decoration:line-through;color:var(--suave)}
+.seg-check{flex:none;width:22px;height:22px;margin-top:2px;border-radius:7px;border:2px solid var(--suave);background:transparent;cursor:pointer;padding:0;color:#04111F;font-weight:800;font-size:13px;line-height:18px;text-align:center}
+.seg-check:hover{border-color:var(--ok)}
+.seg-check.on{background:var(--ok);border-color:var(--ok);cursor:default}
+.seg-cuando{font-weight:600;color:var(--texto)}
+.seg-cuando.vencido{color:var(--error)}
+.seg-fila.vencido{background:linear-gradient(90deg,rgba(248,113,113,.08),transparent 60%)}
+.seg-ver-hechos{margin-top:8px}
+.cli-paso .btn{margin-top:8px}
+.emb-seg{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px}
+.emb-seg .nota{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.agenda .ag-caja{background:var(--panel);border:1px solid var(--borde);border-radius:14px;padding:14px;margin-top:14px}
+.agenda .ag-caja h3{margin:0 0 6px;font-size:15px}
+.agenda .ag-calientes{border-color:rgba(248,113,113,.35)}
+.agenda .seg-fila .termo{flex:none;margin-top:2px}
+.kpi.kpi-alerta b{color:#FCA5A5}
+.parte-vista{white-space:pre-wrap;background:var(--panel2);border:1px solid var(--borde);border-radius:10px;padding:12px;font:13px/1.5 ui-monospace,Menlo,monospace;margin-top:12px}
+.alertas-cfg .cli-card h3{margin:14px 0 4px;font-size:15px}
+.alertas-cfg .cli-card h3:first-child{margin-top:0}
+.alertas-cfg .botones{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+@media (max-width:700px){.seg-fila{flex-wrap:wrap}.seg-fila .seg-acc{flex-direction:row;width:100%;justify-content:flex-end}}

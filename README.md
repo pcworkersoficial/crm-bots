@@ -188,6 +188,26 @@ perdidos de los últimos 30 días (con el motivo más común) y cuántos se gana
 - Como cambió lo que se le pide al modelo, los análisis guardados aparecen "con novedades" y se rehacen la próxima vez
   que se abre cada ficha (respetando el tope del mes).
 
+## Seguimientos, alertas y parte diario
+
+- **Seguimientos**: en la ficha de cada cliente se cargan tareas con fecha y hora ("llamarlo el jueves por el presupuesto"),
+  para alguien del equipo o para cualquiera. Se marcan hechas, se posponen (1 hora, mañana, 3 días, una semana) o se borran.
+  El botón **Agendar este paso** del copiloto copia su próximo paso sugerido al formulario. Las tarjetas del embudo y la lista
+  de Clientes muestran el próximo seguimiento de cada uno.
+- **Agenda** (pestaña, la ve quien ve Clientes): vencidos, para hoy, próximos 7 días y clientes calientes que esperan respuesta.
+  La pestaña muestra cuántos seguimientos vencidos tenés (tuyos o sin asignar).
+- **Aviso push** cuando vence un seguimiento: a quien lo tiene asignado, o a toda la empresa si no tiene a nadie.
+- **Cliente caliente sin respuesta**: si la IA lo marcó caliente (o está en negociación) y escribió por WhatsApp hace más de
+  X horas sin que nadie le conteste, o tiene una gestión abierta que nadie tomó, sale un aviso push a la empresa, una vez por
+  espera, de 8 a 22 hs (`ALERTAS_DESDE` / `ALERTAS_HASTA`). Las horas se eligen en Administrar (por defecto 2).
+  El termómetro es el del último análisis del copiloto: un cliente que nunca se analizó solo cuenta si está en negociación.
+- **Parte diario por WhatsApp** (Administrar, solo el administrador general): una vez por día, a la hora elegida, manda al
+  número cargado un resumen de cada empresa (vencidos, para hoy, calientes esperando, gestiones sin resolver y embudo) desde el
+  WhatsApp del bot que se elija. Arranca apagado. Si falla, reintenta cada 30 minutos ese día.
+
+Se guarda en el SQLite del panel (migración 13: `seguimientos` y `alertas_calientes`; los ajustes van en `ajustes`).
+`SEGUIMIENTOS=0` apaga los avisos y el parte sin tocar nada más. `PANEL_URL` es la dirección que va en el parte.
+
 ## Reconectar el WhatsApp de un bot
 
 En **Administrar → Conexión de WhatsApp** se ve el estado de cada bot (también Lara y Mateo, que no son de la

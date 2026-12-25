@@ -36,7 +36,7 @@ async function recolectar({ db, bots, evolution, datos, log = () => {}, soloTel 
     let p = personas.get(k);
     if (!p) {
       p = { empresaId: b.empresa_id, empresa: b.empresa, tel, numero: '', nombre: '', ultimo: null, ultimoTexto: '',
-        ultimoDeMi: false, canales: new Set(), bots: new Map(), chats: [], web: [], gestiones: [] };
+        ultimoDeMi: false, wa: null, canales: new Set(), bots: new Map(), chats: [], web: [], gestiones: [] };
       personas.set(k, p);
     }
     p.bots.set(b.id, b.nombre);
@@ -68,6 +68,8 @@ async function recolectar({ db, bots, evolution, datos, log = () => {}, soloTel 
       if (!p.numero) p.numero = numero;
       if (!p.nombre && c.nombre) p.nombre = c.nombre;
       mover(p, c.ts ? c.ts * 1000 : null, c.ultimoTexto, c.ultimoDeMi);
+      // Último mensaje de WhatsApp (el chat web siempre lo contesta el bot, así que no cuenta para "sin respuesta").
+      if (c.ts && (!p.wa || c.ts * 1000 > p.wa.ts)) p.wa = { ts: c.ts * 1000, deMi: Boolean(c.ultimoDeMi), botId: b.id, jid: c.jid };
     }
     for (const g of gestiones) {
       const tel = tel10(g.telefono);

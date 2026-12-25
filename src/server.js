@@ -21,6 +21,7 @@ const C = require('./clientes');
 const CP = require('./copiloto');
 const E = require('./equipo');
 const S = require('./semanal');
+const SG = require('./seguimientos');
 
 function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos, fetchFn = fetch, webpush } = {}) {
   pausas = pausas || P.crear({ db });
@@ -33,6 +34,8 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   const numerosBots = E.numerosDeBots(evolution, { log: (e, m) => app.log.warn(e, m) });
   const semanal = S.crear({ db, evolution, datos, push, fetchFn, numerosBots, log: (e, m) => app.log.warn(e, m) });
   app.decorate('semanal', semanal);
+  const vigia = SG.crearVigia({ db, evolution, datos, push, numerosBots, log: (e, m) => app.log.warn(e, m) });
+  app.decorate('vigia', vigia);
   const cookieSegura = process.env.COOKIE_SECURE !== 'false';
 
   app.register(require('@fastify/cookie'));
@@ -101,7 +104,10 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   // La pestaña Clientes arranca solo para el administrador general (se prueba con Mateo antes de abrírsela
   // a las empresas). CLIENTES_PARA_TODOS=1 la abre a todos los usuarios.
   const clientesVisible = (u) => u?.rol === 'superadmin' || process.env.CLIENTES_PARA_TODOS === '1';
-  app.get('/api/yo', async (req) => ({ ...req.usuario, clientes: clientesVisible(req.usuario) }));
+  app.get('/api/yo', async (req) => {
+    const clientes = clientesVisible(req.usuario);
+    return { ...req.usuario, clientes, agendaVencidos: clientes ? SG.cuantosVencidos(db, req.usuario) : 0 };
+  });
 
   app.post('/api/cambiar-clave', async (req, rep) => {
     const { actual, nueva } = req.body || {};
@@ -730,7 +736,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   const iaDe = (contactoId) => (contactoId ? db.prepare('SELECT * FROM contacto_ia WHERE contacto_id = ?').get(contactoId) || null : null);
   const logDe = (req) => (e, m) => req.log.warn(e, m);
   app.addHook('preHandler', async (req, rep) => {
-    if ((req.url.startsWith('/api/clientes') || req.url.startsWith('/api/embudo')) && req.usuario && !clientesVisible(req.usuario)) {
+    if (['/api/clientes', '/api/embudo', '/api/agenda', '/api/seguimientos'].some((r) => req.url.startsWith(r)) && req.usuario && !clientesVisible(req.usuario)) {
       return rep.code(403).send({ error: 'La ficha del cliente todavía no está habilitada para tu empresa' });
     }
   });
@@ -760,6 +766,9 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
         }
       }
     }
+    // El próximo seguimiento pendiente de cada uno (para la lista y las tarjetas del embudo).
+    const prox = SG.proximos(db, [...new Set(bots.map((b) => b.empresa_id))]);
+    for (const x of lista) x.seguimiento = prox.get(x.empresaId + ':' + x.tel) || null;
     lista.sort((a, b) => (b.ultimo || 0) - (a.ultimo || 0));
     return { lista, errores, ocultosEquipo };
   }
@@ -869,7 +878,84 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
       ia: vistaIa(iaDe(c && c.id), f.items, c),
       equipo: f.equipo,
       copiloto: { activo: Boolean(cfg.clave), tope: cfg.tope, usados: CP.usados(db, f.empresa.id) },
+      seguimientos: SG.deContacto(db, c && c.id),
+      asignables: SG.asignables(db, f.empresa.id),
     };
+  });
+
+  // ---------- Seguimientos: tareas con fecha en la ficha ----------
+  app.post('/api/clientes/:empresa/:tel/seguimientos', async (req, rep) => {
+    const r = clienteDeRuta(req, rep); if (!r) return rep;
+    const v = SG.validar(db, r.empresa.id, req.body || {});
+    if (v.error) return falla(rep, 400, v.error);
+    const id = C.asegurarContacto(db, r.empresa.id, r.tel);
+    const s = SG.crear(db, id, v.campos, req.usuario);
+    if (s.error) return falla(rep, 400, s.error);
+    return { id: s.id, seguimientos: SG.deContacto(db, id) };
+  });
+
+  // Un seguimiento de una empresa que el usuario puede ver (o null, y ya contestó 404).
+  function seguimientoDeRuta(req, rep) {
+    const s = SG.uno(db, req.params.id);
+    if (!s || !A.puedeVerEmpresa(req.usuario, s.empresa_id)) { falla(rep, 404, 'No existe ese seguimiento'); return null; }
+    return s;
+  }
+  // { hecho: true|false } marca hecho o lo vuelve a abrir; { fecha, hora } lo pospone; { texto } o { asignado_id } lo edita.
+  app.patch('/api/seguimientos/:id', async (req, rep) => {
+    const s = seguimientoDeRuta(req, rep); if (!s) return rep;
+    const b = req.body || {};
+    const v = SG.validar(db, s.empresa_id, b, { parcial: true });
+    if (v.error) return falla(rep, 400, v.error);
+    if (b.hecho !== undefined && typeof b.hecho !== 'boolean') return falla(rep, 400, 'hecho tiene que ser sí o no');
+    SG.editar(db, s.id, v.campos, { hecho: b.hecho, por: req.usuario.nombre });
+    return { ok: true, seguimiento: SG.deContacto(db, s.contacto_id).find((x) => x.id === s.id) || null };
+  });
+  app.delete('/api/seguimientos/:id', async (req, rep) => {
+    const s = seguimientoDeRuta(req, rep); if (!s) return rep;
+    const esAdmin = ['superadmin', 'admin'].includes(req.usuario.rol);
+    if (s.usuario_id !== req.usuario.id && !esAdmin) return falla(rep, 403, 'Solo quien lo cargó (o un administrador) lo puede borrar');
+    db.prepare('DELETE FROM seguimientos WHERE id = ?').run(s.id);
+    return { ok: true };
+  });
+
+  // ---------- Agenda: vencidos, hoy, próximos 7 días y calientes que esperan respuesta ----------
+  app.get('/api/agenda', async (req, rep) => {
+    const empresas = empresasVisibles(req.usuario);
+    const horas = SG.config(db).calientes.horas;
+    if (!empresas.length) return { empresas: [], empresaId: null, vencidos: [], hoy: [], proximos: [], calientes: [], hechosHoy: 0, horas, errores: [] };
+    const pedida = Number(req.query.empresa) || 0;
+    const empresa = pedida ? empresas.find((e) => e.id === pedida) : empresas[0];
+    if (!empresa) return falla(rep, 404, 'No existe esa empresa');
+    const soloDe = req.query.mios === '1' ? req.usuario.id : null;
+    const ag = SG.agenda(db, empresa.id, { soloDe });
+    let calientes = [], errores = [];
+    try {
+      const r = await vigia.calientesDe(empresa.id, { horas });
+      calientes = r.lista.map(({ contactoId, ...x }) => x); errores = r.errores;
+    } catch (e) { req.log.warn(e, 'agenda: calientes'); errores = ['los bots de ' + empresa.nombre]; }
+    return { empresas, empresaId: empresa.id, ...ag, calientes, horas, errores };
+  });
+
+  // ---------- Ajustes de alertas y parte diario (administrador general) ----------
+  const vistaConfig = () => {
+    const cfg = SG.config(db);
+    const ultimo = db.prepare("SELECT valor FROM ajustes WHERE clave = 'parte_ultimo'").get()?.valor || null;
+    return { ...cfg, parte: { ...cfg.parte, ultimo } };
+  };
+  app.get('/api/ajustes/seguimientos', { preHandler: soloSuper }, async () => vistaConfig());
+  app.put('/api/ajustes/seguimientos', { preHandler: soloSuper }, async (req, rep) => {
+    const r = SG.guardarConfig(db, req.body || {});
+    if (r.error) return falla(rep, 400, r.error);
+    return vistaConfig();
+  });
+  app.post('/api/ajustes/parte/vista-previa', { preHandler: soloSuper }, async (req, rep) => {
+    try { return { texto: await vigia.armarParte() }; }
+    catch (e) { req.log.warn(e, 'parte'); return falla(rep, 502, 'No pude armar el parte'); }
+  });
+  // Lo manda ahora al número guardado (sirve para probar). No cuenta como el parte del día.
+  app.post('/api/ajustes/parte/probar', { preHandler: soloSuper }, async (req, rep) => {
+    try { const r = await vigia.mandarParte(); return { ok: true, bot: r.bot }; }
+    catch (e) { req.log.warn(e, 'parte'); return falla(rep, 502, 'No pude mandar el parte: ' + e.message); }
   });
 
   app.patch('/api/clientes/:empresa/:tel', async (req, rep) => {
@@ -1003,13 +1089,13 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     return { ok: true, enviados: n };
   });
 
-  app.addHook('onClose', async () => { avisos.parar(); semanal.parar(); await pausas.cerrar(); if (datos) await datos.cerrar(); });
+  app.addHook('onClose', async () => { avisos.parar(); semanal.parar(); vigia.parar(); await pausas.cerrar(); if (datos) await datos.cerrar(); });
   return app;
 }
 
 if (require.main === module) {
   const app = construir();
-  app.listen({ host: '0.0.0.0', port: Number(process.env.PORT) || 3000 }).then(() => { app.avisos.iniciar(); app.semanal.iniciar(); }).catch((e) => {
+  app.listen({ host: '0.0.0.0', port: Number(process.env.PORT) || 3000 }).then(() => { app.avisos.iniciar(); app.semanal.iniciar(); app.vigia.iniciar(); }).catch((e) => {
     app.log.error(e);
     process.exit(1);
   });
