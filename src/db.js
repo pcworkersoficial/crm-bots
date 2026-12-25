@@ -147,6 +147,10 @@ const MIGRACIONES = [
      creado TEXT NOT NULL DEFAULT (datetime('now'))
    );
    CREATE UNIQUE INDEX numeros_equipo_unico ON numeros_equipo (IFNULL(empresa_id, 0), tel);`,
+  // Catálogo que se carga en la fábrica (texto pegado tal cual) y la llave con que n8n lo lee en /catalogo/<llave>.json.
+  `ALTER TABLE bots ADD COLUMN catalogo TEXT;
+   ALTER TABLE bots ADD COLUMN catalogo_token TEXT;
+   ALTER TABLE bots ADD COLUMN catalogo_actualizado TEXT;`,
 ];
 
 function migrar(db) {

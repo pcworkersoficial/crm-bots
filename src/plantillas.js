@@ -1,6 +1,7 @@
 // Plantillas por rubro para la fábrica de bots: llenan el formulario con lo típico de cada negocio.
 // Todo lo que depende del negocio real (precios, horarios, dirección) va marcado con [completar: ...]:
 // la fábrica no deja crear el bot mientras quede alguna marca, así el bot nunca inventa datos.
+// menu_opciones y areas son para los bots que se arman desde la Plantilla de n8n (una opción o área por renglón).
 
 const C = (que) => `[completar: ${que}]`;
 
@@ -9,6 +10,8 @@ const PLANTILLAS = [
     id: 'ferreteria',
     nombre: 'Ferretería, corralón o pinturería',
     datos: {
+      menu_opciones: 'Productos y precios\nPresupuestos para obra\nHorarios y ubicación\nEnvíos y formas de pago',
+      areas: 'Ventas\nPresupuestos para obra',
       tono: 'cercano', tratamiento: 'vos',
       rubro: `Somos una ferretería ${C('barrio o ciudad')}. Vendemos ${C('rubros principales: herramientas, pinturas, electricidad, sanitarios...')}.`,
       horarios: C('días y horarios de atención'),
@@ -25,6 +28,8 @@ const PLANTILLAS = [
     id: 'servicio-tecnico',
     nombre: 'Servicio técnico (PC, celulares, electrodomésticos)',
     datos: {
+      menu_opciones: 'Presupuesto de una reparación\nEstado de mi equipo\nPrecios de servicios\nHorarios y ubicación',
+      areas: 'Reparaciones\nVentas',
       tono: 'cercano', tratamiento: 'vos',
       rubro: `Somos un servicio técnico de ${C('qué reparan')} en ${C('barrio o ciudad')}.`,
       horarios: C('días y horarios de atención y de retiro de equipos'),
@@ -41,6 +46,8 @@ const PLANTILLAS = [
     id: 'comercio',
     nombre: 'Comercio o tienda (ropa, regalos, almacén)',
     datos: {
+      menu_opciones: 'Productos y precios\nEnvíos y formas de pago\nHorarios y ubicación\nCambios y devoluciones',
+      areas: 'Ventas\nCambios y reclamos',
       tono: 'cercano', tratamiento: 'vos',
       rubro: `Somos ${C('tipo de negocio')} en ${C('barrio o ciudad')}. Vendemos ${C('qué venden')}.`,
       horarios: C('días y horarios'),
@@ -57,6 +64,8 @@ const PLANTILLAS = [
     id: 'gastronomia',
     nombre: 'Gastronomía y delivery',
     datos: {
+      menu_opciones: 'Ver el menú\nHacer un pedido\nReservas\nHorarios y zonas de delivery',
+      areas: 'Pedidos\nReservas',
       tono: 'cercano', tratamiento: 'vos',
       rubro: `Somos ${C('restaurante, rotisería, pizzería...')} en ${C('barrio o ciudad')}.`,
       horarios: C('días y horarios de cocina y de delivery'),
@@ -73,6 +82,8 @@ const PLANTILLAS = [
     id: 'salud',
     nombre: 'Consultorio o centro de salud',
     datos: {
+      menu_opciones: 'Pedir un turno\nObras sociales y prepagas\nPrestaciones\nHorarios y ubicación',
+      areas: 'Turnos\nAdministración',
       tono: 'profesional', tratamiento: 'usted',
       rubro: `Somos ${C('consultorio, centro médico, odontología, kinesiología...')} en ${C('barrio o ciudad')}.`,
       horarios: C('días y horarios de atención'),
@@ -89,6 +100,8 @@ const PLANTILLAS = [
     id: 'servicios',
     nombre: 'Servicios profesionales (estudio, oficios, agencia)',
     datos: {
+      menu_opciones: 'Servicios y precios\nPedir un presupuesto\nHorarios y contacto',
+      areas: 'Presupuestos\nAdministración',
       tono: 'profesional', tratamiento: 'vos',
       rubro: `Somos ${C('qué servicio ofrecen')} en ${C('zona')}.`,
       horarios: C('días y horarios'),

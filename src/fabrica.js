@@ -16,7 +16,7 @@ const LIMITE_CAMPO = 8000;
 const CAMPOS_TEXTO = ['nombre_bot', 'negocio', 'rubro', 'horarios', 'direccion', 'envios', 'pagos',
   'productos', 'faq', 'derivar_cuando', 'extra'];
 
-const RESERVADOS = ['HL', 'PCW']; // prefijos de gestión que ya usan Lara y Mateo
+const RESERVADOS = ['HL', 'PCW', 'UC', 'EJ']; // prefijos de gestión que ya usan Lara, Mateo, Universo Colón y la Plantilla
 const MARCA_COMPLETAR = /\[completar/i;
 const ETIQUETAS = { nombre_bot: 'Nombre del bot', negocio: 'Nombre del negocio', rubro: '¿Qué hace el negocio?', horarios: 'Horarios',
   direccion: 'Dirección y zona', envios: 'Envíos y entregas', pagos: 'Medios de pago', productos: 'Productos, servicios y precios',

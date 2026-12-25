@@ -1,0 +1,374 @@
+{
+ "id": "WMCoFnrKYEmRBUgG",
+ "name": "Plantilla - bot de WhatsApp",
+ "active": false,
+ "nodes": [
+  {
+   "id": "40d4359f-c80d-4502-b347-3199454e32a0",
+   "name": "Sticky Note c8ba2610",
+   "type": "n8n-nodes-base.stickyNote",
+   "typeVersion": 1,
+   "position": [
+    -40,
+    -560
+   ],
+   "parameters": {
+    "content": "Plantilla: no publicar"
+   }
+  },
+  {
+   "id": "d292d315-c1c9-4310-9875-981dcd553c43",
+   "name": "Evolution entrante",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    96
+   ],
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "plantilla-bot-evo",
+    "options": {}
+   },
+   "webhookId": "0f0731e3-53a8-485f-912a-a1c78f0dce01"
+  },
+  {
+   "id": "3e7232e3-fff3-4d00-8eed-2d0635fe1838",
+   "name": "Mensaje",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    448,
+    192
+   ],
+   "parameters": {
+    "jsCode": "return $input.all();"
+   }
+  },
+  {
+   "id": "4860b383-287e-4a63-bc7f-91935f722ce0",
+   "name": "Prueba sin WhatsApp",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    288
+   ],
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "plantilla-bot-prueba",
+    "responseMode": "responseNode",
+    "options": {}
+   },
+   "webhookId": "c91173e3-be98-4ef7-b53b-36869f38eba1"
+  },
+  {
+   "id": "880c8d87-689a-4c62-a4dd-133ec6c39d66",
+   "name": "Config",
+   "type": "n8n-nodes-base.set",
+   "typeVersion": 3.4,
+   "position": [
+    672,
+    192
+   ],
+   "parameters": {
+    "mode": "manual",
+    "assignments": {
+     "assignments": [
+      {
+       "id": "cfg0",
+       "name": "bot_id",
+       "value": "plantilla",
+       "type": "string"
+      },
+      {
+       "id": "cfg1",
+       "name": "negocio",
+       "value": "Negocio de Ejemplo",
+       "type": "string"
+      },
+      {
+       "id": "cfg2",
+       "name": "asistente",
+       "value": "Sofía",
+       "type": "string"
+      },
+      {
+       "id": "cfg3",
+       "name": "presentacion",
+       "value": "Soy Sofía, la asistente virtual de *Negocio de Ejemplo*.",
+       "type": "string"
+      },
+      {
+       "id": "cfg4",
+       "name": "rubro",
+       "value": "comercio de ejemplo: cambiá esto por lo que vende o el servicio que da el negocio",
+       "type": "string"
+      },
+      {
+       "id": "cfg5",
+       "name": "tono",
+       "value": "Hablás en español rioplatense, con voseo, cordial y concreto. Emojis de a poco, nunca en cada mensaje.",
+       "type": "string"
+      },
+      {
+       "id": "cfg6",
+       "name": "menu",
+       "value": "¿En qué te puedo ayudar? Respondé con el número de la opción:\n\n1️⃣ *Productos y precios*\n2️⃣ *Horarios y ubicación*\n3️⃣ *Estado de mi gestión*\n4️⃣ *Hablar con una persona*\n\n_Escribí 0 para volver a este menú._",
+       "type": "string"
+      },
+      {
+       "id": "cfg7",
+       "name": "datos_negocio",
+       "value": "- Dirección: (completar)\n- Horario: lunes a viernes de 9 a 18 hs, sábados de 9 a 13 hs. Domingos y feriados cerrado. El bot responde las 24 horas; las personas del equipo, en ese horario.\n- Contacto: (mail o web)\n- Envíos: (completar o borrar)\n- Formas de pago: las confirma el equipo al cerrar la venta.\n- Preguntas frecuentes: (completar)",
+       "type": "string"
+      },
+      {
+       "id": "cfg8",
+       "name": "reglas_extra",
+       "value": "",
+       "type": "string"
+      },
+      {
+       "id": "cfg9",
+       "name": "areas",
+       "value": "ventas: Ventas\nsoporte: Soporte técnico\nadministracion: Administración\ngeneral: Atención general",
+       "type": "string"
+      },
+      {
+       "id": "cfg10",
+       "name": "areas_con_gestion",
+       "value": "ventas, soporte, administracion",
+       "type": "string"
+      },
+      {
+       "id": "cfg11",
+       "name": "prefijo_gestion",
+       "value": "EJ",
+       "type": "string"
+      },
+      {
+       "id": "cfg12",
+       "name": "texto_numero_gestion",
+       "value": "Tu número de gestión es *{numero}*. Guardalo por si querés consultar cómo va.",
+       "type": "string"
+      },
+      {
+       "id": "cfg13",
+       "name": "catalogo_url",
+       "value": "",
+       "type": "string"
+      },
+      {
+       "id": "cfg14",
+       "name": "numero_avisos",
+       "value": "",
+       "type": "string"
+      },
+      {
+       "id": "cfg15",
+       "name": "evolution_url",
+       "value": "http://bots-evolution-1:8080",
+       "type": "string"
+      },
+      {
+       "id": "cfg16",
+       "name": "clave_prueba",
+       "value": "cambiame-plantilla-prueba",
+       "type": "string"
+      },
+      {
+       "id": "cfgn1",
+       "name": "pausa_horas",
+       "value": 12,
+       "type": "number"
+      },
+      {
+       "id": "cfgn2",
+       "name": "max_mensajes_2min",
+       "value": 6,
+       "type": "number"
+      }
+     ]
+    },
+    "options": {}
+   }
+  },
+  {
+   "id": "45509f6e-fdd9-403f-9c6d-a21e9b3748fc",
+   "name": "¿Mensaje válido?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.2,
+   "position": [
+    896,
+    384
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose",
+      "version": 2
+     },
+     "conditions": [
+      {
+       "id": "c1",
+       "leftValue": "={{ (() => { const n = $('Mensaje').first().json; const c = $('Config').first().json; if (n.valid !== true) return false; if (n.modo === 'prueba') return $execution.mode !== 'production' || n.clave === c.clave_prueba; const av = String(c.numero_avisos || '').replace(/\\D/g, ''); const esAvisos = av.length >= 8 && n.realDigits.slice(-10) === av.slice(-10); const pref = String(c.prefijo_gestion || '').replace(/[^A-Za-z0-9]/g, ''); const pareceComando = new RegExp('^\\\\s*(' + pref + '\\\\s*-?\\\\s*\\\\d+|gesti[oó]n(es)?\\\\b|ayuda\\\\s*$|comandos\\\\s*$)', 'i').test(n.rawText); return !(esAvisos && pareceComando); })() }}",
+       "rightValue": "",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   }
+  },
+  {
+   "id": "f78fcc11-2209-428e-893e-d58819956912",
+   "name": "Pausa y anti-bucle",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1120,
+    384
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT 1;"
+   },
+   "alwaysOutputData": true,
+   "onError": "continueRegularOutput",
+   "credentials": {
+    "postgres": {
+     "id": "pgPlantilla",
+     "name": "Postgres Bots"
+    }
+   }
+  },
+  {
+   "id": "995cc9e6-f0f2-407b-97aa-6632291c9f7c",
+   "name": "Gemini",
+   "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+   "typeVersion": 1,
+   "position": [
+    3600,
+    608
+   ],
+   "parameters": {
+    "modelName": "models/gemini-3.5-flash-lite",
+    "options": {}
+   },
+   "credentials": {
+    "googlePalmApi": {
+     "id": "gemPlantilla",
+     "name": "Gemini plantilla"
+    }
+   }
+  },
+  {
+   "id": "cb8e505d-a003-473c-8134-e53be916355b",
+   "name": "Responder por Evolution",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    6304,
+    480
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "http://evo/message/sendText/x",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth"
+   },
+   "credentials": {
+    "httpHeaderAuth": {
+     "id": "evoPlantilla",
+     "name": "Evolution API"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Evolution entrante": {
+   "main": [
+    [
+     {
+      "node": "Mensaje",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Prueba sin WhatsApp": {
+   "main": [
+    [
+     {
+      "node": "Mensaje",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Mensaje": {
+   "main": [
+    [
+     {
+      "node": "Config",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Config": {
+   "main": [
+    [
+     {
+      "node": "¿Mensaje válido?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "¿Mensaje válido?": {
+   "main": [
+    [
+     {
+      "node": "Pausa y anti-bucle",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Pausa y anti-bucle": {
+   "main": [
+    [
+     {
+      "node": "Responder por Evolution",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Gemini": {
+   "ai_languageModel": [
+    []
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "errorWorkflow": "alertas123",
+  "availableInMCP": true
+ }
+}

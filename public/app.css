@@ -205,6 +205,10 @@ select.estado-gestion.resuelta{border-color:rgba(74,222,128,.6)}
 .burbuja.bot{align-self:flex-start;background:var(--panel);border:1px solid var(--borde)}
 .burbuja.error{align-self:center;color:var(--error);font-size:13px}
 .burbuja small{color:var(--alerta);font-size:12px}
+.menu-previa{display:flex;flex-direction:column;gap:6px;align-self:start}
+.menu-previa>small{color:var(--suave);font-size:12px}
+.menu-previa .burbuja{max-width:100%}
+.menu-previa .burbuja em{color:var(--suave);font-size:13px}
 .prueba-form{display:flex;gap:8px}
 .prueba-form .btn{flex:none}
 
