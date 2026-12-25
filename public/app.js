@@ -1397,6 +1397,26 @@
       var err = h('p', { class: 'error' });
       var vista = h('pre', { class: 'prompt', hidden: true });
       var panelQr = h('div');
+      var avisoMotor = h('div', { class: 'aviso', hidden: true, text: 'Este bot se armó con la fábrica anterior: el menú, las áreas y el catálogo no se aplican. El resto se guarda igual.' });
+      // Vista del menú tal como le llega al cliente por WhatsApp (misma regla que el servidor).
+      var menuPrevia = h('div', { class: 'menu-previa' });
+      var EMOJIS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+      function opcionesMenu(t) {
+        return String(t || '').split(/\r?\n/).map(function (l) { return l.trim().replace(/^(\d{1,2}\s*[.)\-:]?|[0-9]\uFE0F?\u20E3|🔟)\s*/u, '').replace(/^\*+|\*+$/g, '').trim(); }).filter(Boolean);
+      }
+      function pintarMenu() {
+        if (!campos.menu_opciones) return;
+        var ops = opcionesMenu(campos.menu_opciones.value).slice(0, 10);
+        var usted = campos.tratamiento && campos.tratamiento.value === 'usted';
+        if (!ops.some(function (o) { return /persona|asesor|humano|vendedor|operador|alguien/i.test(o.normalize('NFD').replace(/[\u0300-\u036f]/g, '')); })) ops.splice(Math.min(ops.length, 9), 0, 'Hablar con una persona');
+        menuPrevia.textContent = '';
+        menuPrevia.appendChild(h('small', { text: 'Así ve el menú el cliente' }));
+        var b = h('div', { class: 'burbuja bot' });
+        b.appendChild(h('span', { text: usted ? '¿En qué lo puedo ayudar? Responda con el número de la opción:' : '¿En qué te puedo ayudar? Respondé con el número de la opción:' }));
+        ops.slice(0, 10).forEach(function (o, i) { b.appendChild(h('span', {}, [EMOJIS[i] + ' ', h('b', { text: o })])); });
+        b.appendChild(h('em', { text: usted ? 'Escriba 0 para volver a este menú.' : 'Escribí 0 para volver a este menú.' }));
+        menuPrevia.appendChild(b);
+      }
       function campo(clave, etiqueta, opciones) {
         opciones = opciones || {};
         var el;
@@ -1412,12 +1432,13 @@
       }
       function datos() {
         var d = {};
-        ['nombre_bot', 'negocio', 'rubro', 'tratamiento', 'tono', 'horarios', 'direccion', 'envios', 'pagos', 'productos', 'faq', 'derivar_cuando', 'numero_avisos', 'extra', 'prefijo_gestion']
+        ['nombre_bot', 'negocio', 'rubro', 'tratamiento', 'tono', 'menu_opciones', 'areas', 'horarios', 'direccion', 'envios', 'pagos', 'productos', 'faq', 'derivar_cuando', 'numero_avisos', 'extra', 'prefijo_gestion', 'catalogo_url']
           .forEach(function (k) { d[k] = campos[k].value; });
         return d;
       }
       function llenar(d) {
         Object.keys(campos).forEach(function (k) { if (d[k] != null) campos[k].value = d[k]; });
+        pintarMenu();
       }
       var empSel; var inst = h('input', { placeholder: 'ej: donpepe' }); var prueba = h('input', { placeholder: '5491112345678' });
       var titulo = h('h3', { text: 'Bot nuevo' });
@@ -1427,8 +1448,8 @@
       var form = h('form', { class: 'fabrica', on: { submit: function (ev) {
         ev.preventDefault(); err.textContent = ''; botonCrear.disabled = true;
         var p = editando
-          ? api('PUT', '/api/fabrica/' + editando.id, { datos: datos(), numero_prueba: prueba.value })
-          : api('POST', '/api/fabrica', { empresa_id: Number(empSel.value), instancia: inst.value, numero_prueba: prueba.value, datos: datos() });
+          ? api('PUT', '/api/fabrica/' + editando.id, { datos: datos(), catalogo: campos.catalogo.value, numero_prueba: prueba.value })
+          : api('POST', '/api/fabrica', { empresa_id: Number(empSel.value), instancia: inst.value, numero_prueba: prueba.value, datos: datos(), catalogo: campos.catalogo.value });
         p.then(function (r) {
           var era = editando; nuevo();
           return recargarTodo().then(function () {
@@ -1441,15 +1462,20 @@
       function nuevo() {
         editando = null; form.reset(); titulo.textContent = 'Bot nuevo';
         botonCrear.textContent = 'Crear bot (queda en modo prueba)'; botonCancelar.hidden = true;
-        filaInstancia.hidden = false; vista.hidden = true;
+        filaInstancia.hidden = false; vista.hidden = true; avisoMotor.hidden = true; pintarMenu();
       }
       function editar(b) {
         editando = b; nuevo(); editando = b;
-        var d = {}; try { d = JSON.parse(b.datos || '{}'); } catch (e) { d = {}; }
-        llenar(d); prueba.value = b.numero_prueba || '';
         titulo.textContent = 'Editando ' + b.nombre; botonCrear.textContent = 'Guardar cambios';
         botonCancelar.hidden = false; filaInstancia.hidden = true;
+        prueba.value = b.numero_prueba || '';
         form.scrollIntoView({ behavior: 'smooth' });
+        // El catálogo pegado no viene en la lista de bots: se pide aparte.
+        api('GET', '/api/fabrica/' + b.id).then(function (r) {
+          if (editando !== b) return;
+          llenar(r.datos || {}); campos.catalogo.value = r.catalogo || '';
+          avisoMotor.hidden = r.motor === 'plantilla';
+        }).catch(function (x) { err.textContent = x.message; });
       }
       // ---- Probar el bot desde el panel (sin WhatsApp) ----
       var panelPrueba = h('div');
@@ -1470,7 +1496,11 @@
           var escribiendo = h('div', { class: 'burbuja bot', text: 'Escribiendo…' }); charla.appendChild(escribiendo);
           api('POST', '/api/fabrica/' + b.id + '/probar', { texto: texto, sesion: sesion }).then(function (r) {
             escribiendo.remove();
-            burbuja('bot', r.reply, r.derivar ? 'Acá pasaría a una persona (' + (r.motivo || 'consulta') + '): ' + r.resumen + '. En WhatsApp el cliente recibe además su número de gestión.' : null);
+            var mensajes = r.mensajes && r.mensajes.length ? r.mensajes : [r.reply];
+            var nota = !r.derivar ? null : r.mensajes
+              ? 'Acá pasaría a una persona (área: ' + (r.motivo || 'general').replace(/_/g, ' ') + ')' + (r.numero_gestion ? '. Gestión de prueba ' + r.numero_gestion + ', no gasta numeración.' : '.')
+              : 'Acá pasaría a una persona (' + (r.motivo || 'consulta') + '): ' + r.resumen + '. En WhatsApp el cliente recibe además su número de gestión.';
+            mensajes.forEach(function (m, i) { burbuja('bot', m, i === mensajes.length - 1 ? nota : null); });
           }).catch(function (x) { escribiendo.remove(); burbuja('error', x.message); })
             .finally(function () { enviar.disabled = false; entrada.focus(); });
         } } }, [entrada, enviar]);
@@ -1479,7 +1509,7 @@
             h('button', { class: 'btn sec chico', type: 'button', text: 'Empezar de nuevo', on: { click: function () { probar(b); } } }),
             h('button', { class: 'btn sec chico', type: 'button', text: 'Cerrar', on: { click: function () { panelPrueba.textContent = ''; } } }),
           ])]),
-          h('p', { class: 'nota', text: 'Charlá con el bot como un cliente. No sale nada por WhatsApp ni se abren gestiones. Si algo no te gusta, tocá Editar, corregí el formulario y volvé a probar.' }),
+          h('p', { class: 'nota', text: 'Charlá con el bot como un cliente. No sale nada por WhatsApp ni avisa al equipo; si deriva, la gestión sale como de prueba. Si algo no te gusta, tocá Editar, corregí el formulario y volvé a probar.' }),
           charla, form,
         ]));
         panelPrueba.scrollIntoView({ behavior: 'smooth' });
@@ -1545,25 +1575,42 @@
             campo('tratamiento', 'Trato', { select: [['vos', 'De vos'], ['usted', 'De usted']] }),
             campo('tono', 'Tono', { select: [['cercano', 'Cercano'], ['profesional', 'Profesional']] }),
             campo('rubro', '¿Qué hace el negocio?', { largo: 2, ancho: true, ph: 'Una o dos líneas: qué vende, dónde, para quién.' }),
+            campo('menu_opciones', 'Opciones del menú (una por renglón)', { largo: 5, ph: 'Productos y precios\nHorarios y ubicación\nEstado de mi gestión\n(Hablar con una persona se agrega sola)' }),
+            menuPrevia,
+            campo('areas', 'Áreas a las que deriva (una por renglón)', { largo: 3, ancho: true, ph: 'Ventas\nSoporte técnico\n(cada una da número de gestión; "Atención general" se agrega sola)' }),
             campo('horarios', 'Horarios', { largo: 2 }),
             campo('direccion', 'Dirección y zona', { largo: 2 }),
             campo('envios', 'Envíos y entregas', { largo: 2 }),
             campo('pagos', 'Medios de pago', { largo: 2 }),
-            campo('productos', 'Productos, servicios y precios', { largo: 7, ancho: true, ph: 'Pegá la lista. Lo que no esté acá, el bot no lo inventa: deriva.' }),
+            campo('productos', 'Servicios y precios fijos (texto)', { largo: 4, ancho: true, ph: 'Lo que no esté en este campo ni en el catálogo, el bot no lo inventa: deriva.' }),
+            campo('catalogo', 'Catálogo (opcional): un producto por renglón', { largo: 8, ancho: true, ph: 'Producto | precio | precio anterior | stock | categoría\nLátex interior 20 L | 58.900 | 62.000 | sí | pinturas\nMartillo carpintero | 12.500\nTaladro 13 mm | consultar | | sin stock\n\nTambién sirve "Martillo $12.500". El bot solo lee los productos que coinciden con cada mensaje.' }),
+            campo('catalogo_url', 'O link a un catálogo JSON (en vez de pegarlo)', { ancho: true, ph: 'https://… (formato { productos: [ { n, p, o, s, c } ] }, como Universo Colón)' }),
             campo('faq', 'Preguntas frecuentes', { largo: 5, ancho: true }),
             campo('derivar_cuando', '¿Cuándo pasar a una persona?', { largo: 2, ancho: true, ph: 'Vacío = reclamos, presupuestos especiales o si piden hablar con alguien.' }),
             campo('extra', 'Indicaciones extra', { largo: 3, ancho: true }),
           ]);
+          campos.menu_opciones.addEventListener('input', pintarMenu);
+          campos.tratamiento.addEventListener('change', pintarMenu);
+          pintarMenu();
           form.appendChild(titulo);
+          form.appendChild(avisoMotor);
           form.appendChild(filaPlantilla);
           form.appendChild(filaInstancia);
           form.appendChild(grilla);
           form.appendChild(h('div', { class: 'botones' }, [
             botonCrear,
-            h('button', { class: 'btn sec', type: 'button', text: 'Ver prompt', on: { click: function () {
+            h('button', { class: 'btn sec', type: 'button', text: 'Ver qué va a leer el bot', on: { click: function () {
               err.textContent = '';
-              api('POST', '/api/fabrica/vista-previa', { datos: datos() })
-                .then(function (r) { vista.textContent = r.prompt; vista.hidden = false; }).catch(function (x) { err.textContent = x.message; });
+              api('POST', '/api/fabrica/vista-previa', { datos: datos(), catalogo: campos.catalogo.value })
+                .then(function (r) {
+                  var extra = '';
+                  if (r.catalogo) {
+                    extra = '\n\n— PRIMEROS PRODUCTOS DEL CATÁLOGO —\n' + r.catalogo.muestra.map(function (p) {
+                      return '- ' + p.n + ' | ' + (p.p > 0 ? '$ ' + Math.round(p.p).toLocaleString('es-AR') : 'consultar precio') + (p.s === false ? ' | sin stock' : '');
+                    }).join('\n') + (r.catalogo.descartados ? '\n(' + r.catalogo.descartados + ' renglones no se entendieron)' : '');
+                  }
+                  vista.textContent = r.prompt + extra; vista.hidden = false;
+                }).catch(function (x) { err.textContent = x.message; });
             } } }),
             botonCancelar,
           ]));

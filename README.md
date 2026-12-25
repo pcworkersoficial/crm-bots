@@ -63,28 +63,46 @@ Las pausas viven en la tabla `bot_pausas (instancia, telefono, hasta, por)` del 
 
 En **Administrar → Fábrica de bots** (solo admin general) se completa el formulario del negocio y el panel:
 
-1. arma el prompt (botón *Ver prompt* para revisarlo antes),
-2. crea y publica en n8n el workflow `fabrica-<instancia>` (mismo esquema que Lara: pausa, anti-bucle, derivación),
+1. lee en n8n la **Plantilla - bot de WhatsApp** (`FABRICA_PLANTILLA_ID`, por defecto `WMCoFnrKYEmRBUgG`) y la clona,
+2. le carga en el nodo **Config** lo del formulario (nombre, rubro, tono, menú, datos del negocio, áreas, prefijo,
+   catálogo, número de avisos) y crea y publica el workflow `fabrica-<instancia>`,
 3. crea la instancia en Evolution con el webhook apuntando a n8n y muestra el QR.
+
+Así cada bot nuevo trae todo lo de la Plantilla: menú numerado, derivación por áreas con número de gestión,
+comandos del equipo (`gestiones`, `FX-1001 resuelta`, `ayuda`), audios/fotos/videos cortos/PDF leídos por Gemini,
+memoria, pausa cuando contesta una persona, anti-bucle, IA con respaldo y catálogo. Si alguien cambia la Plantilla
+y le falta alguna pieza que la fábrica necesita (el Config, los dos webhooks, "¿Mensaje válido?"), la fábrica avisa
+en vez de armar un bot roto. La Plantilla en sí nunca se modifica ni se publica.
+
+De la Plantilla se cambian solo: los paths y webhookId de los dos webhooks, el Config, la condición de
+"¿Mensaje válido?" (para sumar el modo prueba), las credenciales si el `.env` trae otras y la nota amarilla.
 
 El bot nace en **modo prueba**: solo le contesta al número de prueba. *Pasar a producción* lo abre a todos.
 
+- **Menú**: opciones una por renglón; el panel arma el texto con 1️⃣ 2️⃣… y suma "Hablar con una persona" si falta.
+- **Áreas**: una por renglón; cada una da número de gestión (`FX-1001`) y siempre queda "Atención general".
+- **Catálogo** (opcional): se pega en el panel, un producto por renglón (`Producto | precio | precio anterior | stock | categoría`,
+  o `Martillo $12.500`). n8n lo lee en `/catalogo/<llave>.json` por adentro de Docker (`FABRICA_CATALOGO_URL`,
+  por defecto `http://crm-bots:3000`) y solo le pasa a la IA los productos que coinciden con cada mensaje.
+  También se puede poner el link a un JSON propio (formato de Universo Colón).
 - **Plantillas por rubro** (ferretería, servicio técnico, comercio, gastronomía, salud, servicios): llenan el
   formulario con lo típico. Lo que depende del negocio queda marcado `[completar: ...]` y la fábrica no deja
   crear el bot hasta que no quede ninguna marca.
-- **Probar desde el panel** (*Probar* en la tabla de bots, o desde el QR): charla con el bot sin WhatsApp.
-  El workflow tiene una rama aparte (`fabrica-<instancia>-prueba`, protegida con una clave propia de cada bot
-  que nunca sale del servidor) que no manda mensajes ni abre gestiones.
-- **Número de gestión**: cuando el bot deriva, registra la gestión en `bot_gestiones` con el prefijo del bot
-  (ej. `FDP-1001`), le manda el número al cliente en un mensaje aparte y lo incluye en el aviso al equipo.
-  Así aparece en el dashboard y en Gestiones. Dos bots no pueden compartir prefijo (HL y PCW están reservados).
-- **Clave de Evolution fuera del workflow** (opcional): si se crea en n8n una credencial *Header Auth*
-  (nombre `apikey`, valor la clave de Evolution) y se pone su ID en `N8N_CRED_EVOLUTION_ID`, los bots nuevos
-  la usan en vez de llevar la clave escrita en cada nodo.
-*Editar* regenera el prompt y vuelve a publicar el workflow. *Eliminar* borra el workflow y la instancia.
-Si algo falla al crear, se deshace lo que se llegó a crear.
+- **Probar desde el panel** (*Probar* en la tabla de bots, o desde el QR): charla con el bot sin WhatsApp por la
+  entrada *Prueba sin WhatsApp* de la Plantilla, protegida con una clave propia de cada bot que nunca sale del
+  servidor. No manda WhatsApp ni avisa al equipo; si deriva, la gestión sale como `FX-PRUEBA-…`.
+- **Número de gestión**: cuando el bot deriva a un área con gestión, la registra en `bot_gestiones` con el prefijo
+  del bot, le manda el número al cliente y lo incluye en el aviso al equipo. Dos bots no pueden compartir prefijo
+  (HL, PCW, UC y EJ están reservados).
+
+*Editar* cambia el Config y vuelve a publicar el workflow (no toca el resto de los nodos). *Eliminar* borra el
+workflow y la instancia. Si algo falla al crear, se deshace lo que se llegó a crear.
+
+Los bots creados con la fábrica anterior (workflow propio, sin menú ni áreas) siguen andando: *Editar*, *Probar*
+y *Pasar a producción* reconocen cuál es cuál.
 
 Necesita en el `.env`: `N8N_API_KEY` (con `cargar-n8n-key.sh`), `N8N_CRED_POSTGRES_ID` y `N8N_CRED_GEMINI_ID`.
+Opcional: `N8N_CRED_EVOLUTION_ID` (si no, se usa la credencial de Evolution que ya tiene la Plantilla).
 
 ## Dashboard (Resumen) y gestiones
 

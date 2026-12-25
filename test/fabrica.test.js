@@ -8,7 +8,9 @@ const A = require('../src/auth');
 
 process.env.COOKIE_SECURE = 'false';
 const base = { nombre_bot: 'Sofi', negocio: 'Ferretería Don Pepe', rubro: 'Vendemos herramientas y pinturas en Morón.',
-  horarios: 'Lun a sáb 8 a 19', productos: 'Látex 20 L: $50.000', numero_avisos: '+54 9 11 1234-5678' };
+  horarios: 'Lun a sáb 8 a 19', productos: 'Látex 20 L: $50.000', numero_avisos: '+54 9 11 1234-5678', menu_opciones: 'Productos y precios\nHorarios' };
+// Los bots nuevos se arman clonando la Plantilla de n8n (acá, una versión chica con los mismos nodos clave).
+const PLANTILLA = require('./fixtures/plantilla-bot.json');
 const cfg = { evoUrl: 'http://evo:8080', evoKey: 'clave', credPostgres: { id: 'pg1', name: 'PG' }, credGemini: { id: 'g1', name: 'G' } };
 
 test('fábrica: validación y prompt', () => {
@@ -85,7 +87,7 @@ test('fábrica: API crea, actualiza, deshace si falla y borra', async () => {
   let falla = false;
   const n8n = {
     crear: async (w) => { const id = 'w' + (Object.keys(flujos).length + 1); flujos[id] = w; llamadas.push('crear'); return { id }; },
-    leer: async (id) => JSON.parse(JSON.stringify(flujos[id])),
+    leer: async (id) => JSON.parse(JSON.stringify(id === 'WMCoFnrKYEmRBUgG' ? PLANTILLA : flujos[id])),
     actualizar: async (id, w) => { flujos[id] = w; llamadas.push('actualizar'); return {}; },
     activar: async () => { llamadas.push('activar'); return {}; },
     desactivar: async () => ({}),
@@ -197,9 +199,9 @@ test('fábrica: probar el bot desde el panel', async () => {
   const pedidos = [];
   const fetchFn = async (url, op) => {
     pedidos.push({ url, op });
-    return { ok: true, status: 200, json: async () => ({ reply: 'Hola, soy Sofi', derivar: false }) };
+    return { ok: true, status: 200, json: async () => ({ respuesta: ['Hola, soy Sofi'], derivado_a: null, numero_gestion: null }) };
   };
-  const n8n = { crear: async (w) => ({ id: 'w1' }), activar: async () => ({}), leer: async () => ({}), borrar: async () => ({}) };
+  const n8n = { crear: async (w) => ({ id: 'w1' }), activar: async () => ({}), leer: async () => JSON.parse(JSON.stringify(PLANTILLA)), borrar: async () => ({}) };
   const evolution = { crearInstancia: async () => ({}), borrarInstancia: async () => ({}) };
   const db = abrir(':memory:');
   const app = construir({ db, evolution, n8n, fetchFn, logger: false });
@@ -220,8 +222,10 @@ test('fábrica: probar el bot desde el panel', async () => {
   assert.equal(p.statusCode, 200, p.body);
   assert.equal(p.json().reply, 'Hola, soy Sofi');
   assert.equal(pedidos[0].url, 'http://bots-n8n-1:5678/webhook/fabrica-donpepe-prueba');
-  assert.equal(pedidos[0].op.headers['x-prueba'], clave);
-  assert.deepEqual(JSON.parse(pedidos[0].op.body), { texto: 'hola', sesion: 'abc' });
+  assert.equal(pedidos[0].op.headers['x-clave-prueba'], clave);
+  const enviado = JSON.parse(pedidos[0].op.body);
+  assert.equal(enviado.mensaje, 'hola');
+  assert.match(enviado.telefono, /^9\d{10}$/);
   // La clave no se le muestra a nadie, y el cliente no puede usar la prueba.
   assert.ok(!JSON.stringify((await pedir(jp, 'GET', '/api/bots')).json()).includes(clave));
   const pepe = await entrar('pepe@x.com');
