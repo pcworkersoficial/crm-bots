@@ -225,3 +225,27 @@ analiza. También desde la consola: `node src/cli.js equipo-agregar NUMERO "NOMB
 
 El copiloto trata siempre al contacto como una persona: no dice que es un bot salvo evidencia clara, y con
 menos de 3 mensajes del cliente el panel saca cualquier oración que lo afirme.
+
+## Gasto de IA por bot
+
+La pestaña **Gasto IA** (solo el administrador general) muestra, mes por mes, cuánto Gemini gasta cada bot y el panel:
+lo gastado, la proyección a fin de mes, el tope, las llamadas a la IA, el costo por llamada y, si se carga lo que paga el
+cliente, qué parte se come la IA. Abajo, el detalle por modelo y por día.
+
+- **De dónde salen los tokens**: cada 15 minutos el panel lee de la API de n8n (`N8N_API_KEY`) las ejecuciones nuevas de
+  los workflows de cada bot (el propio, `bots.workflow_id`, más los que se le sumen, por ejemplo el del chat web) y suma
+  los tokens que n8n anota en cada llamada al modelo. Gemini no le informa el uso real a n8n, así que la mayoría son la
+  estimación de n8n (`tokenUsageEstimate`); los nodos HTTP que llaman a Gemini directo (como *Leer con Gemini*) traen el uso
+  real (`usageMetadata`). No toca los workflows. La primera vez arranca desde el 1 del mes (n8n guarda unos 14 días).
+- **Panel**: el copiloto, el resumen semanal y el informe del mes anotan el uso real de cada respuesta de Gemini.
+- **Precios** en dólares por millón de tokens, precargados de la página oficial (https://aistudio.google.com/docs/pricing,
+  leída el 25/12/2026) y editables en *Ajustes → Precios*, con fecha "desde" para los que cambian. La plata se calcula al
+  mostrar, así un cambio de precio corrige todo el mes. Un modelo sin precio aparece marcado.
+- **Clave paga o gratis** por bot (y para el panel): con clave gratis el gasto es 0 y se muestra cuánto costaría.
+- **Tope** por bot (USD 15 si no se carga; vacío = sin tope). Si un bot va camino a pasarlo (desde el día 3) o lo pasa,
+  sale **un aviso por mes de cada tipo**: push a los administradores generales y WhatsApp al número cargado en *Ajustes →
+  Aviso*, desde el bot elegido. Si no sale por ningún lado, reintenta a la media hora.
+- Tablas (migración 15): `ia_uso` (cada llamada), `ia_flujos` (workflows extra de cada bot) e `ia_cursor` (hasta dónde se
+  leyó cada workflow). Los ajustes van en `ajustes` (`ia_config`, `ia_avisos`). `GASTO_IA=0` apaga la lectura y los avisos.
+- Consola: `node src/cli.js ia-lista`, `ia-flujo WF INSTANCIA "nombre"`, `ia-bot INSTANCIA tope=15 cobro=30 paga|gratis`,
+  `ia-panel paga|gratis`, `ia-aviso NUMERO INSTANCIA` y `ia-leer` (lee ya de n8n).

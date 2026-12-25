@@ -24,6 +24,7 @@ const S = require('./semanal');
 const SG = require('./seguimientos');
 const M = require('./marca');
 const I = require('./informe');
+const GI = require('./gastoia');
 
 function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos, fetchFn = fetch, webpush } = {}) {
   pausas = pausas || P.crear({ db });
@@ -34,11 +35,15 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   const avisos = AV.crear({ db, evolution, pausas, datos, push, log: (e, m) => app.log.warn(e, m) });
   app.decorate('avisos', avisos);
   const numerosBots = E.numerosDeBots(evolution, { log: (e, m) => app.log.warn(e, m) });
-  const semanal = S.crear({ db, evolution, datos, push, fetchFn, numerosBots, log: (e, m) => app.log.warn(e, m) });
+  // Gasto de IA: lee de n8n lo que gastan los bots y anota lo que gasta el panel (todo lo que llama a Gemini pasa por fetchIa).
+  const gasto = GI.crear({ db, n8n, evolution, push, log: (e, m) => app.log.warn(e, m) });
+  app.decorate('gasto', gasto);
+  const fetchIa = GI.medirFetch(fetchFn, (u) => gasto.anotarPanel(u));
+  const semanal = S.crear({ db, evolution, datos, push, fetchFn: fetchIa, numerosBots, log: (e, m) => app.log.warn(e, m) });
   app.decorate('semanal', semanal);
   const vigia = SG.crearVigia({ db, evolution, datos, push, numerosBots, log: (e, m) => app.log.warn(e, m) });
   app.decorate('vigia', vigia);
-  const informe = I.crear({ db, evolution, datos, push, fetchFn, numerosBots, log: (e, m) => app.log.warn(e, m) });
+  const informe = I.crear({ db, evolution, datos, push, fetchFn: fetchIa, numerosBots, log: (e, m) => app.log.warn(e, m) });
   app.decorate('informe', informe);
   const cookieSegura = process.env.COOKIE_SECURE !== 'false';
 
@@ -1078,7 +1083,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     const negocio = f.empresa.nombre + (f.bots.length ? ` (bots: ${f.bots.map((b) => b.nombre).join(', ')})` : '');
     let r;
     const mensajesCliente = C.mensajesDelCliente(f.items);
-    try { r = await CP.analizar({ historia, contexto, negocio, mensajesCliente, fetchFn, cfg }); }
+    try { r = await CP.analizar({ historia, contexto, negocio, mensajesCliente, fetchFn: fetchIa, cfg }); }
     catch (e) { req.log.warn(e, 'copiloto'); return falla(rep, 502, e.message); }
     CP.sumarUso(db, f.empresa.id);
     db.prepare(`INSERT INTO contacto_ia (contacto_id, huella, resumen, termometro, motivo, proximo_paso, modelo, etapa_sugerida, etapa_motivo)
@@ -1165,6 +1170,55 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     catch (e) { req.log.warn(e, 'informe'); return falla(rep, 502, 'No pude armar el informe'); }
   });
 
+  // ---------- Gasto de IA por bot (solo el administrador general) ----------
+  function vistaGasto(mes) {
+    const r = GI.resumen(db, mes);
+    const cfg = GI.config(db);
+    const nombres = new Map(db.prepare('SELECT id, nombre FROM bots').all().map((b) => [b.id, b.nombre]));
+    const cursores = new Map(db.prepare('SELECT workflow_id, leido FROM ia_cursor').all().map((c) => [c.workflow_id, c.leido]));
+    return {
+      ...r,
+      flujos: GI.flujos(db).map((f) => ({ ...f, bot: nombres.get(f.botId) || '', leido: cursores.get(f.workflowId) || null })),
+      ajustes: { bots: Object.fromEntries(r.bots.map((b) => [b.id, GI.ajusteBot(cfg, b.id)])), panel: cfg.panel, aviso: cfg.aviso },
+      n8n: Boolean(process.env.N8N_API_KEY), ultima: gasto.ultima(), topeBase: GI.TOPE_BASE,
+    };
+  }
+  app.get('/api/gasto', { preHandler: soloSuper }, async (req) => {
+    const mes = GI.MES_RE.test(String(req.query.mes || '')) ? req.query.mes : GI.mesDe(Date.now());
+    return vistaGasto(mes);
+  });
+  app.put('/api/gasto/ajustes', { preHandler: soloSuper }, async (req, rep) => {
+    const r = GI.guardarConfig(db, req.body || {});
+    if (r.error) return falla(rep, 400, r.error);
+    return { ok: true };
+  });
+  app.post('/api/gasto/actualizar', { preHandler: soloSuper }, async (req, rep) => {
+    if (gasto.corriendo()) return falla(rep, 409, 'Ya se está actualizando: esperá un minuto');
+    const r = await gasto.vuelta();
+    return { ok: true, ultima: r };
+  });
+  app.get('/api/gasto/workflows', { preHandler: soloSuper }, async (req, rep) => {
+    if (!process.env.N8N_API_KEY) return falla(rep, 400, 'Falta la API key de n8n (N8N_API_KEY)');
+    try {
+      const r = await n8n.workflows();
+      return { workflows: (r?.data || []).filter((w) => !w.isArchived).map((w) => ({ id: String(w.id), nombre: w.name, activo: Boolean(w.active) })).sort((a, b) => a.nombre.localeCompare(b.nombre)) };
+    } catch (e) { req.log.warn(e, 'gasto: workflows'); return falla(rep, 502, e.message); }
+  });
+  app.post('/api/gasto/flujos', { preHandler: soloSuper }, async (req, rep) => {
+    const r = GI.sumarFlujo(db, { workflowId: req.body?.workflowId, botId: req.body?.botId, nombre: req.body?.nombre });
+    if (r.error) return falla(rep, 400, r.error);
+    return { ok: true };
+  });
+  app.delete('/api/gasto/flujos/:wf', { preHandler: soloSuper }, async (req, rep) => {
+    if (!GI.sacarFlujo(db, req.params.wf)) return falla(rep, 404, 'Ese workflow no estaba sumado a ningún bot');
+    return { ok: true };
+  });
+  app.post('/api/gasto/aviso/probar', { preHandler: soloSuper }, async (req, rep) => {
+    const canales = await gasto.avisar('🧪 *Aviso de prueba del gasto de IA*\n\nSi te llega esto, los avisos de tope andan.', { titulo: 'Gasto de IA: prueba', tag: 'gasto-ia-prueba' });
+    if (!canales.length) return falla(rep, 409, 'No salió por ningún lado: cargá el número y el bot que lo manda, o activá los avisos en este aparato');
+    return { ok: true, canales };
+  });
+
   app.get('/salud', async () => ({ ok: true, pausas: pausas.origen }));
   // ---------- Avisos push (app instalada) ----------
   app.get('/api/push/clave', async (req) => ({ clave: push.clavePublica, activos: push.cantidad(req.usuario.id) }));
@@ -1180,13 +1234,13 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     return { ok: true, enviados: n };
   });
 
-  app.addHook('onClose', async () => { avisos.parar(); semanal.parar(); vigia.parar(); informe.parar(); await pausas.cerrar(); if (datos) await datos.cerrar(); });
+  app.addHook('onClose', async () => { avisos.parar(); semanal.parar(); vigia.parar(); informe.parar(); gasto.parar(); await pausas.cerrar(); if (datos) await datos.cerrar(); });
   return app;
 }
 
 if (require.main === module) {
   const app = construir();
-  app.listen({ host: '0.0.0.0', port: Number(process.env.PORT) || 3000 }).then(() => { app.avisos.iniciar(); app.semanal.iniciar(); app.vigia.iniciar(); app.informe.iniciar(); }).catch((e) => {
+  app.listen({ host: '0.0.0.0', port: Number(process.env.PORT) || 3000 }).then(() => { app.avisos.iniciar(); app.semanal.iniciar(); app.vigia.iniciar(); app.informe.iniciar(); app.gasto.iniciar(); }).catch((e) => {
     app.log.error(e);
     process.exit(1);
   });

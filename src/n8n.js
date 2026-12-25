@@ -4,7 +4,7 @@
 function cliente({ url = process.env.N8N_URL || 'http://bots-n8n-1:5678', apikey = process.env.N8N_API_KEY, fetchFn = fetch } = {}) {
   const base = String(url || '').replace(/\/+$/, '') + '/api/v1';
 
-  async function llamar(metodo, ruta, cuerpo) {
+  async function llamar(metodo, ruta, cuerpo, espera = 20000) {
     if (!apikey) throw new Error('Falta la API key de n8n (N8N_API_KEY). Cargala con el script cargar-n8n-key.sh');
     let r;
     try {
@@ -12,7 +12,7 @@ function cliente({ url = process.env.N8N_URL || 'http://bots-n8n-1:5678', apikey
         method: metodo,
         headers: { 'X-N8N-API-KEY': apikey, 'Content-Type': 'application/json', accept: 'application/json' },
         body: cuerpo ? JSON.stringify(cuerpo) : undefined,
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(espera),
       });
     } catch (e) {
       throw new Error(e.name === 'TimeoutError' ? 'n8n no respondió a tiempo' : 'No me pude conectar con n8n');
@@ -37,6 +37,9 @@ function cliente({ url = process.env.N8N_URL || 'http://bots-n8n-1:5678', apikey
     // Dashboard: ejecuciones que fallaron y nombres de los workflows.
     fallas: (limite = 100) => llamar('GET', `/executions?status=error&limit=${Number(limite) || 100}`),
     workflows: () => llamar('GET', '/workflows?limit=250'),
+    // Gasto de IA: ejecuciones de un workflow con sus datos (de la más nueva a la más vieja), de a páginas.
+    ejecuciones: (workflowId, { cursor = null, limite = 25 } = {}) => llamar('GET', `/executions?workflowId=${enc(workflowId)}&includeData=true&limit=${Number(limite) || 25}`
+      + (cursor ? `&cursor=${enc(cursor)}` : ''), null, 60000),
   };
 }
 

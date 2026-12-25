@@ -417,3 +417,35 @@ input.corto{max-width:140px}
   .inf-barra .pista{background:#eee}
   .informe .kpi,.informe .sem-caja{break-inside:avoid}
 }
+
+/* Gasto de IA */
+.admin.gasto .gasto-tit{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
+.admin.gasto .gasto-tit h3{margin:0 auto 0 0}
+.tag.bien{color:var(--ok);border-color:rgba(74,222,128,.4)}
+.tag.alerta{color:var(--alerta);border-color:rgba(245,158,11,.45)}
+.tag.mal{color:var(--error);border-color:rgba(248,113,113,.45)}
+.gasto-bot.pasado{border-color:rgba(248,113,113,.55)}
+.gasto-bot.rumbo{border-color:rgba(245,158,11,.5)}
+.gasto-barra{margin:4px 0 10px}
+.gasto-pista{position:relative;height:14px;background:var(--panel2);border-radius:99px;overflow:hidden}
+.gasto-pista i{position:absolute;left:0;top:0;bottom:0;border-radius:99px}
+.gasto-pista i.proy{background:rgba(56,189,248,.28)}
+.gasto-pista i.real{background:var(--ok)}
+.gasto-pista i.real.alerta{background:var(--alerta)}
+.gasto-pista i.real.mal{background:var(--error)}
+.gasto-pista em{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--texto);margin-left:-1px}
+.gasto-leyenda{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--suave);margin-top:6px}
+.gasto-leyenda span{display:flex;align-items:center;gap:5px}
+.gasto-leyenda i{display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--ok)}
+.gasto-leyenda i.real.alerta{background:var(--alerta)}.gasto-leyenda i.real.mal{background:var(--error)}
+.gasto-leyenda i.proy{background:rgba(56,189,248,.45)}
+.gasto-leyenda i.tope{background:var(--texto);width:2px}
+.gasto-det{margin-top:6px}
+.gasto-det summary{cursor:pointer;color:var(--acento);font-size:14px;margin-bottom:8px}
+.gasto-det table{margin-bottom:10px}
+.gasto-pie{margin-top:14px}
+.gasto-ajustes{border-top:1px solid var(--borde);margin-top:18px;padding-top:4px}
+.gasto-ajustes td input,.gasto-ajustes td select{padding:7px 9px}
+.gasto-acc{margin:10px 0 4px}
+.gasto-check{display:flex;align-items:center;gap:8px;height:42px}
+.gasto-check input{width:auto}

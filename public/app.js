@@ -98,7 +98,7 @@
   var semanaEmpresa = null;
   (function () {
     var q = new URLSearchParams(location.search);
-    var ch = q.get('charla'), ge = q.get('gestion'), se = q.get('semana'), ag = q.get('agenda'), fi = q.get('ficha'), inf = q.get('informe');
+    var ch = q.get('charla'), ge = q.get('gestion'), se = q.get('semana'), ag = q.get('agenda'), fi = q.get('ficha'), inf = q.get('informe'), ga = q.get('gasto');
     if (ch && /^\d+:[0-9]{6,20}@(s\.whatsapp\.net|lid)$/.test(ch)) {
       var i = ch.indexOf(':');
       vista = 'bandeja'; abrirLuego = { bot: Number(ch.slice(0, i)), jid: ch.slice(i + 1) };
@@ -112,8 +112,10 @@
       vista = 'informe'; informeMes = inf;
     } else if (ag) {
       vista = 'agenda';
+    } else if (ga) {
+      vista = 'gasto';
     }
-    if (ch || ge || se || ag || fi || inf) history.replaceState(null, '', '/');
+    if (ch || ge || se || ag || fi || inf || ga) history.replaceState(null, '', '/');
   })();
 
   if ('serviceWorker' in navigator) {
@@ -195,7 +197,7 @@
     app.appendChild(barra());
     var main = h('main');
     app.appendChild(main);
-    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else if (vista === 'clientes') clientes(main); else if (vista === 'embudo') embudo(main); else if (vista === 'semana') semana(main); else if (vista === 'agenda') agenda(main); else if (vista === 'informe') informeMensual(main); else resumen(main);
+    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else if (vista === 'clientes') clientes(main); else if (vista === 'embudo') embudo(main); else if (vista === 'semana') semana(main); else if (vista === 'agenda') agenda(main); else if (vista === 'informe') informeMensual(main); else if (vista === 'gasto' && yo.rol === 'superadmin') gastoIa(main); else resumen(main);
   }
 
   function login() {
@@ -246,7 +248,7 @@
     var esAdmin = yo.rol === 'superadmin' || yo.rol === 'admin';
     return h('header', { class: 'top' }, [
       marcaCabecera(),
-      h('nav', {}, [tab('resumen', 'Resumen'), tab('semana', 'Semana'), tab('informe', 'Informe'), tab('bandeja', 'Charlas'), yo.clientes ? tab('clientes', 'Clientes') : null, yo.clientes ? tab('embudo', 'Embudo') : null, yo.clientes ? tab('agenda', 'Agenda', yo.agendaVencidos) : null, tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
+      h('nav', {}, [tab('resumen', 'Resumen'), tab('semana', 'Semana'), tab('informe', 'Informe'), tab('bandeja', 'Charlas'), yo.clientes ? tab('clientes', 'Clientes') : null, yo.clientes ? tab('embudo', 'Embudo') : null, yo.clientes ? tab('agenda', 'Agenda', yo.agendaVencidos) : null, tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), yo.rol === 'superadmin' ? tab('gasto', 'Gasto IA') : null, esAdmin ? tab('admin', 'Administrar') : null]),
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         crearBotonInstalar(),
@@ -1298,6 +1300,284 @@
     return String(hs < 10 ? Math.round(hs * 10) / 10 : Math.round(hs)).replace('.', ',') + ' h';
   }
   function pesosTxt(n) { return '$' + Math.round(n || 0).toLocaleString('es-AR'); }
+  // ---------- Gasto de IA (solo el administrador general) ----------
+  // Cuánto Gemini gasta cada bot en el mes, contra su tope y contra lo que paga el cliente.
+  var gastoMes = null;
+  function usd(v, dec) {
+    if (v == null) return '—';
+    var d = dec != null ? dec : (v > 0 && v < 0.1 ? 4 : 2);
+    return 'USD ' + Number(v).toLocaleString('es-AR', { minimumFractionDigits: Math.min(d, 2), maximumFractionDigits: d });
+  }
+  function milesTxt(n) {
+    if (n >= 1e6) return (Math.round(n / 1e5) / 10).toLocaleString('es-AR') + ' M';
+    if (n >= 1e4) return Math.round(n / 1e3).toLocaleString('es-AR') + ' mil';
+    return Number(n || 0).toLocaleString('es-AR');
+  }
+  function gastoIa(main) {
+    var cont = h('div', { class: 'admin gasto' });
+    main.appendChild(cont);
+    var selMes = h('select', { 'aria-label': 'Mes' });
+    var actualizar = h('button', { class: 'btn sec', text: 'Actualizar ahora', title: 'Lee ya las ejecuciones nuevas de n8n (solo, se lee cada 15 minutos)' });
+    var verAjustes = h('button', { class: 'btn sec', text: 'Ajustes' });
+    cont.appendChild(h('div', { class: 'res-cab' }, [h('h2', { text: 'Gasto de IA' }), h('div', { class: 'res-acc' }, [selMes, actualizar, verAjustes])]));
+    var cuerpo = h('div', {}, [h('p', { class: 'cargando', text: 'Sumando lo que gastó cada bot…' })]);
+    var ajustes = h('div', { class: 'gasto-ajustes', hidden: true });
+    cont.appendChild(cuerpo);
+    cont.appendChild(ajustes);
+    var datos = null;
+
+    selMes.addEventListener('change', function () { gastoMes = selMes.value; cargar(); });
+    verAjustes.addEventListener('click', function () {
+      ajustes.hidden = !ajustes.hidden;
+      verAjustes.textContent = ajustes.hidden ? 'Ajustes' : 'Cerrar ajustes';
+      if (!ajustes.hidden) { dibujarAjustes(); ajustes.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    });
+    actualizar.addEventListener('click', function () {
+      actualizar.disabled = true; actualizar.textContent = 'Leyendo n8n…';
+      api('POST', '/api/gasto/actualizar').then(function () { return cargar(); })
+        .catch(function (x) { window.alert(x.message); })
+        .finally(function () { actualizar.disabled = false; actualizar.textContent = 'Actualizar ahora'; });
+    });
+
+    function cargar() {
+      selMes.disabled = true;
+      return api('GET', '/api/gasto' + (gastoMes ? '?mes=' + encodeURIComponent(gastoMes) : '')).then(function (r) {
+        datos = r; gastoMes = r.mes;
+        selMes.textContent = '';
+        r.meses.forEach(function (m) { selMes.appendChild(h('option', { value: m, text: nombreMes(m).replace(/^./, function (c) { return c.toUpperCase(); }) })); });
+        selMes.value = r.mes;
+        dibujar();
+        if (!ajustes.hidden) dibujarAjustes();
+      }).catch(function (x) { cuerpo.textContent = ''; cuerpo.appendChild(h('div', { class: 'vacio', text: x.message })); })
+        .finally(function () { selMes.disabled = false; });
+    }
+
+    var ESTADO = {
+      pasado: { txt: 'Pasó el tope', clase: 'mal' }, rumbo: { txt: 'Va a pasar el tope', clase: 'alerta' },
+      cerca: { txt: 'Cerca del tope', clase: 'alerta' }, ok: { txt: 'Dentro del tope', clase: 'bien' },
+    };
+    function kpiG(titulo, valor, nota, tono) {
+      return h('div', { class: 'kpi' }, [h('small', { text: titulo }), h('b', { text: valor }), nota ? h('span', { class: 'nota ' + (tono || ''), text: nota }) : null]);
+    }
+    function barraTope(b) {
+      if (!b.paga || b.tope == null || !b.tope) return null;
+      var max = Math.max(b.tope, b.proyeccionGasto || 0, b.gasto) * 1.05;
+      var pista = h('div', { class: 'gasto-pista', title: 'Gastado ' + usd(b.gasto) + ' · proyección ' + usd(b.proyeccionGasto) + ' · tope ' + usd(b.tope) });
+      var proy = h('i', { class: 'proy' }), real = h('i', { class: 'real ' + (ESTADO[b.estado] || {}).clase }), tope = h('em');
+      proy.style.width = Math.min(100, (b.proyeccionGasto / max) * 100) + '%';
+      real.style.width = Math.max(1, Math.min(100, (b.gasto / max) * 100)) + '%';
+      tope.style.left = Math.min(100, (b.tope / max) * 100) + '%';
+      pista.appendChild(proy); pista.appendChild(real); pista.appendChild(tope);
+      return h('div', { class: 'gasto-barra' }, [pista, h('div', { class: 'gasto-leyenda' }, [
+        h('span', {}, [h('i', { class: 'real ' + (ESTADO[b.estado] || {}).clase }), 'Gastado']),
+        datos.actual ? h('span', {}, [h('i', { class: 'proy' }), 'A este ritmo']) : null,
+        h('span', {}, [h('i', { class: 'tope' }), 'Tope ' + usd(b.tope, 2)]),
+      ])]);
+    }
+    function detalle(b) {
+      var d = h('details', { class: 'gasto-det' }, [h('summary', { text: 'Ver detalle por modelo y por día' })]);
+      d.appendChild(h('table', {}, [
+        h('tr', {}, ['Modelo', 'Llamadas', 'Entrada', 'Salida', 'Costo'].map(function (t) { return h('th', { text: t }); })),
+      ].concat(b.porModelo.map(function (m) {
+        return h('tr', {}, [h('td', { text: m.modelo }), h('td', { text: String(m.llamadas) }), h('td', { text: milesTxt(m.entrada) }), h('td', { text: milesTxt(m.salida) }),
+          h('td', { text: m.sinPrecio ? 'sin precio' : usd(m.costo) })]);
+      }))));
+      if (b.porDia.length) {
+        var max = Math.max.apply(null, b.porDia.map(function (x) { return x.costo; }).concat([0.0001]));
+        d.appendChild(h('div', { class: 'inf-barras' }, b.porDia.map(function (x) {
+          var i = h('i'); i.style.width = Math.max(2, Math.round((x.costo / max) * 100)) + '%';
+          return h('div', { class: 'inf-barra' }, [h('span', { class: 'et', text: x.dia.slice(8, 10) + '/' + x.dia.slice(5, 7) }), h('span', { class: 'pista' }, [i]), h('b', { text: usd(x.costo) })]);
+        })));
+      }
+      return d;
+    }
+    function tarjeta(b, esPanel) {
+      var est = ESTADO[b.estado] || ESTADO.ok;
+      var caja = h('section', { class: 'sem-caja gasto-bot ' + b.estado }, [
+        h('div', { class: 'gasto-tit' }, [
+          h('h3', { text: b.nombre + (b.empresa ? ' · ' + b.empresa : '') }),
+          h('span', { class: 'tag', text: b.paga ? 'Clave paga' : 'Clave gratis' }),
+          b.paga && b.tope != null && !esPanel ? h('span', { class: 'tag ' + est.clase, text: est.txt }) : null,
+        ]),
+      ]);
+      var proyNota = !datos.actual ? 'mes cerrado' : b.proyeccionPoca ? 'poco dato todavía' : 'a fin de ' + NOMBRES_MES[Number(datos.mes.slice(5, 7)) - 1];
+      caja.appendChild(h('div', { class: 'kpis' }, [
+        b.paga ? kpiG('Gastado', usd(b.gasto), b.llamadas ? '' : 'sin llamadas este mes') : kpiG('Gastado', 'USD 0', 'con clave paga serían ' + usd(b.equivalente), 'bien'),
+        kpiG(datos.actual ? 'Proyección' : 'Total del mes', usd(b.paga ? b.proyeccionGasto : b.proyeccion), b.paga ? proyNota : 'si fuera paga'),
+        esPanel ? kpiG('Llamadas a la IA', String(b.llamadas), 'copiloto, resumen semanal e informe')
+          : kpiG('Tope', b.tope == null ? 'Sin tope' : usd(b.tope, 2), b.paga ? (b.tope != null ? Math.round((b.gasto / (b.tope || 1)) * 100) + '% usado' : '') : 'no aplica con clave gratis'),
+        esPanel ? kpiG('Promedio', b.porLlamada == null ? '—' : usd(b.porLlamada, 4), 'por llamada')
+          : kpiG('Llamadas a la IA', String(b.llamadas), b.porLlamada == null ? '' : usd(b.porLlamada, 4) + ' cada una'),
+      ]));
+      var barra = esPanel ? null : barraTope(b);
+      if (barra) caja.appendChild(barra);
+      if (b.cobro && b.paga) {
+        var pct = b.parteDelCobro;
+        caja.appendChild(h('p', { class: 'nota ' + (pct >= 50 ? 'mal' : pct >= 30 ? 'alerta' : 'bien'),
+          text: 'El cliente paga ' + usd(b.cobro, 2) + ' por mes: la IA ' + (datos.actual ? 'se va a comer' : 'se comió') + ' el ' + pct + '% de eso.' }));
+      }
+      if (b.llamadas) {
+        caja.appendChild(h('p', { class: 'nota chica', text: milesTxt(b.entrada) + ' tokens de entrada y ' + milesTxt(b.salida) + ' de salida' + (b.estimadoPct ? ' · ' + b.estimadoPct + '% estimados por n8n' : '') + '.' }));
+        caja.appendChild(detalle(b));
+      }
+      return caja;
+    }
+
+    function dibujar() {
+      cuerpo.textContent = '';
+      var r = datos, nm = NOMBRES_MES[Number(r.mes.slice(5, 7)) - 1];
+      var ahorro = r.total.equivalente - r.total.gasto;
+      cuerpo.appendChild(h('p', { class: 'sem-frase', text: (r.actual ? 'En ' + nm + ' la IA lleva ' + usd(r.total.gasto, 2) + '; a este ritmo cierra el mes en ' + usd(r.total.proyeccion, 2) + '.'
+        : 'En ' + nm + ' la IA costó ' + usd(r.total.gasto, 2) + '.') + (ahorro > 0.005 ? ' Las claves gratis te ahorran ' + usd(ahorro, 2) + '.' : '') }));
+      var leido = r.flujos.map(function (f) { return f.leido; }).filter(Boolean).sort().pop();
+      cuerpo.appendChild(h('div', { class: 'kpis' }, [
+        kpiG('Gastado', usd(r.total.gasto, 2), r.actual ? 'en ' + r.diasPasados + ' de ' + r.diasMes + ' días' : ''),
+        kpiG(r.actual ? 'Proyección del mes' : 'Total', usd(r.total.proyeccion, 2), 'todos los bots y el panel'),
+        kpiG('Bots pasados de tope', String(r.total.pasados), r.total.pasados ? 'mirá abajo' : 'ninguno', r.total.pasados ? 'mal' : 'bien'),
+        kpiG('Última lectura de n8n', leido ? horaUtc(leido) : '—', r.n8n ? 'se lee cada 15 minutos' : 'falta N8N_API_KEY', r.n8n ? '' : 'alerta'),
+      ]));
+      if (r.ultima && r.ultima.rec && r.ultima.rec.errores && r.ultima.rec.errores.length) {
+        cuerpo.appendChild(h('div', { class: 'aviso', text: 'No pude leer ' + r.ultima.rec.errores.length + ' workflow(s) de n8n en la última vuelta: ' + r.ultima.rec.errores.map(function (e) { return e.error; }).join('; ') }));
+      }
+      if (r.sinPrecio.length) {
+        cuerpo.appendChild(h('div', { class: 'aviso', text: 'Hay llamadas a modelos sin precio cargado (no suman plata): ' + r.sinPrecio.join(', ') + '. Cargalos en Ajustes → Precios.' }));
+      }
+      r.bots.forEach(function (b) { cuerpo.appendChild(tarjeta(b, false)); });
+      if (r.panel.llamadas || r.panel.paga === false) cuerpo.appendChild(tarjeta(r.panel, true));
+      if (r.borrados) cuerpo.appendChild(tarjeta(r.borrados, true));
+      var fuente = h('a', { href: r.fuente.url, target: '_blank', rel: 'noopener', text: 'la página de precios de Google' });
+      cuerpo.appendChild(h('p', { class: 'nota chica gasto-pie' }, [
+        'Los tokens salen de las ejecuciones de n8n. Como Gemini no le pasa el uso real a n8n, la mayoría son una estimación de n8n (cuenta caracteres): puede diferir un poco de la factura, y no incluye los tokens de "pensamiento". El número exacto está en Google AI Studio. Precios en dólares por millón de tokens, de ',
+        fuente, ' (leída el ' + r.fuente.leido.split('-').reverse().join('/') + '); se cambian en Ajustes.',
+      ]));
+    }
+
+    // ----- Ajustes -----
+    function guardarAj(cuerpoPedido, boton, msg) {
+      boton.disabled = true;
+      return api('PUT', '/api/gasto/ajustes', cuerpoPedido).then(function () { msg.className = 'nota bien'; msg.textContent = 'Guardado.'; return cargar(); })
+        .catch(function (x) { msg.className = 'nota mal'; msg.textContent = x.message; })
+        .finally(function () { boton.disabled = false; });
+    }
+    function dibujarAjustes() {
+      if (!datos) return;
+      ajustes.textContent = '';
+      var r = datos;
+
+      // Topes y claves
+      ajustes.appendChild(h('h2', { text: 'Topes y claves' }));
+      ajustes.appendChild(h('p', { class: 'nota', text: 'Tope: cuánto querés que gaste cada bot por mes como máximo (vacío = sin tope). Si lo pasa, o va camino a pasarlo, te aviso una vez por mes. Paga el cliente: lo que te paga por mes, para ver qué parte se come la IA.' }));
+      var filas = [];
+      var tabla = h('table', {}, [h('tr', {}, ['Bot', 'Clave de Gemini', 'Tope (USD)', 'Paga el cliente (USD)'].map(function (t) { return h('th', { text: t }); }))]);
+      r.bots.forEach(function (b) {
+        var aj = r.ajustes.bots[b.id] || {};
+        var clave = h('select', {}, [h('option', { value: 'paga', text: 'Paga' }), h('option', { value: 'gratis', text: 'Gratis' })]);
+        clave.value = aj.paga === false ? 'gratis' : 'paga';
+        var tope = h('input', { type: 'number', min: '0', step: '0.5', value: aj.tope == null ? '' : String(aj.tope), placeholder: 'sin tope' });
+        var cobro = h('input', { type: 'number', min: '0', step: '1', value: aj.cobro == null ? '' : String(aj.cobro), placeholder: '—' });
+        filas.push({ id: b.id, clave: clave, tope: tope, cobro: cobro });
+        tabla.appendChild(h('tr', {}, [h('td', { text: b.nombre + ' · ' + b.empresa }), h('td', {}, [clave]), h('td', {}, [tope]), h('td', {}, [cobro])]));
+      });
+      var clavePanel = h('select', {}, [h('option', { value: 'paga', text: 'Paga' }), h('option', { value: 'gratis', text: 'Gratis' })]);
+      clavePanel.value = r.ajustes.panel.paga === false ? 'gratis' : 'paga';
+      tabla.appendChild(h('tr', {}, [h('td', { text: 'Panel (copiloto, resúmenes)' }), h('td', {}, [clavePanel]), h('td', { text: '—' }), h('td', { text: '—' })]));
+      ajustes.appendChild(tabla);
+      var msg1 = h('span', { class: 'nota' });
+      var g1 = h('button', { class: 'btn', text: 'Guardar topes' });
+      g1.addEventListener('click', function () {
+        var bots = {};
+        filas.forEach(function (f) { bots[f.id] = { paga: f.clave.value === 'paga', tope: f.tope.value === '' ? null : Number(f.tope.value), cobro: f.cobro.value === '' ? null : Number(f.cobro.value) }; });
+        guardarAj({ bots: bots, panel: { paga: clavePanel.value === 'paga' } }, g1, msg1);
+      });
+      ajustes.appendChild(h('div', { class: 'res-acc gasto-acc' }, [g1, msg1]));
+
+      // Aviso
+      ajustes.appendChild(h('h2', { text: 'Aviso cuando un bot pasa su tope' }));
+      var av = r.ajustes.aviso;
+      var activo = h('input', { type: 'checkbox' }); activo.checked = av.activo !== false;
+      var numero = h('input', { type: 'tel', value: av.numero || '', placeholder: 'Ej. 5491112345678' });
+      var botAv = h('select', {}, [h('option', { value: '', text: 'Elegí el bot que lo manda' })].concat(r.bots.map(function (b) { return h('option', { value: String(b.id), text: b.nombre }); })));
+      botAv.value = av.botId ? String(av.botId) : '';
+      ajustes.appendChild(h('p', { class: 'nota', text: 'Sale por WhatsApp desde el número del bot elegido y, además, como aviso en los aparatos donde activaste los avisos del panel.' }));
+      ajustes.appendChild(h('div', { class: 'form' }, [
+        h('label', { class: 'gasto-check' }, [activo, ' Mandar el aviso por WhatsApp']),
+        h('div', {}, [h('label', { text: 'Número' }), numero]),
+        h('div', {}, [h('label', { text: 'Bot que lo manda' }), botAv]),
+      ]));
+      var msg2 = h('span', { class: 'nota' });
+      var g2 = h('button', { class: 'btn', text: 'Guardar aviso' });
+      var p2 = h('button', { class: 'btn sec', text: 'Probar aviso' });
+      g2.addEventListener('click', function () { guardarAj({ aviso: { activo: activo.checked, numero: numero.value, botId: botAv.value ? Number(botAv.value) : null } }, g2, msg2); });
+      p2.addEventListener('click', function () {
+        p2.disabled = true;
+        api('POST', '/api/gasto/aviso/probar').then(function (x) { msg2.className = 'nota bien'; msg2.textContent = 'Salió por ' + x.canales.join(' y ') + '.'; })
+          .catch(function (x) { msg2.className = 'nota mal'; msg2.textContent = x.message; }).finally(function () { p2.disabled = false; });
+      });
+      ajustes.appendChild(h('div', { class: 'res-acc gasto-acc' }, [g2, p2, msg2]));
+
+      // Workflows
+      ajustes.appendChild(h('h2', { text: 'Workflows de n8n de cada bot' }));
+      ajustes.appendChild(h('p', { class: 'nota', text: 'Se suma lo que gastan estos workflows. El del bot va solo; sumale los otros que usa (por ejemplo, el del chat de la web).' }));
+      var tf = h('table', {}, [h('tr', {}, ['Workflow', 'Bot', 'Leído', ''].map(function (t) { return h('th', { text: t }); }))]);
+      r.flujos.forEach(function (f) {
+        var sacar = f.propio ? h('span', { class: 'nota chica', text: 'el del bot' }) : h('button', { class: 'btn sec', text: 'Sacar' });
+        if (!f.propio) sacar.addEventListener('click', function () {
+          if (!window.confirm('¿Dejar de sumar este workflow a ' + f.bot + '? Lo ya sumado queda.')) return;
+          api('DELETE', '/api/gasto/flujos/' + encodeURIComponent(f.workflowId)).then(cargar).catch(function (x) { window.alert(x.message); });
+        });
+        tf.appendChild(h('tr', {}, [h('td', { text: (f.nombre || f.workflowId) + (f.nombre ? ' (' + f.workflowId + ')' : '') }), h('td', { text: f.bot }), h('td', { text: f.leido ? horaUtc(f.leido) : 'todavía no' }), h('td', {}, [sacar])]));
+      });
+      ajustes.appendChild(tf);
+      var selWf = h('select', {}, [h('option', { value: '', text: 'Cargando workflows de n8n…' })]);
+      var selBot = h('select', {}, r.bots.map(function (b) { return h('option', { value: String(b.id), text: b.nombre }); }));
+      var sumar = h('button', { class: 'btn', text: 'Sumar' });
+      var msg3 = h('span', { class: 'nota' });
+      ajustes.appendChild(h('div', { class: 'form' }, [h('div', {}, [h('label', { text: 'Workflow' }), selWf]), h('div', {}, [h('label', { text: 'Bot' }), selBot]), sumar]));
+      ajustes.appendChild(msg3);
+      api('GET', '/api/gasto/workflows').then(function (x) {
+        var usados = {}; r.flujos.forEach(function (f) { usados[f.workflowId] = true; });
+        selWf.textContent = '';
+        selWf.appendChild(h('option', { value: '', text: 'Elegí un workflow' }));
+        x.workflows.filter(function (w) { return !usados[w.id]; }).forEach(function (w) { selWf.appendChild(h('option', { value: w.id, text: w.nombre + (w.activo ? '' : ' (apagado)') })); });
+      }).catch(function (x) { selWf.textContent = ''; selWf.appendChild(h('option', { value: '', text: 'No pude leer n8n' })); msg3.className = 'nota mal'; msg3.textContent = x.message; });
+      sumar.addEventListener('click', function () {
+        if (!selWf.value) return;
+        var nombre = selWf.options[selWf.selectedIndex].textContent.replace(/ \(apagado\)$/, '');
+        sumar.disabled = true;
+        api('POST', '/api/gasto/flujos', { workflowId: selWf.value, botId: Number(selBot.value), nombre: nombre }).then(cargar)
+          .catch(function (x) { msg3.className = 'nota mal'; msg3.textContent = x.message; }).finally(function () { sumar.disabled = false; });
+      });
+
+      // Precios
+      ajustes.appendChild(h('h2', { text: 'Precios por modelo' }));
+      ajustes.appendChild(h('p', { class: 'nota' }, ['Dólares por millón de tokens (nivel pago). "Desde" sirve para un precio que cambia en una fecha. Vienen de ',
+        h('a', { href: r.fuente.url, target: '_blank', rel: 'noopener', text: 'la página oficial de Google' }), '; si Google los cambia, actualizalos acá y se recalcula todo el mes.']));
+      var tp = h('table', {}, [h('tr', {}, ['Modelo', 'Desde', 'Entrada', 'Salida', ''].map(function (t) { return h('th', { text: t }); }))]);
+      var filasP = [];
+      function filaPrecio(p) {
+        var f = { modelo: h('input', { value: p.modelo || '', placeholder: 'gemini-…' }), desde: h('input', { type: 'date', value: p.desde || '' }),
+          entrada: h('input', { type: 'number', min: '0', step: '0.01', value: p.entrada != null ? String(p.entrada) : '' }),
+          salida: h('input', { type: 'number', min: '0', step: '0.01', value: p.salida != null ? String(p.salida) : '' }) };
+        var quitar = h('button', { class: 'btn sec', text: 'Quitar' });
+        var tr = h('tr', {}, [h('td', {}, [f.modelo]), h('td', {}, [f.desde]), h('td', {}, [f.entrada]), h('td', {}, [f.salida]), h('td', {}, [quitar])]);
+        quitar.addEventListener('click', function () { tr.remove(); filasP = filasP.filter(function (x) { return x !== f; }); });
+        filasP.push(f); tp.appendChild(tr);
+      }
+      r.precios.forEach(filaPrecio);
+      ajustes.appendChild(tp);
+      var otro = h('button', { class: 'btn sec', text: 'Agregar modelo' });
+      otro.addEventListener('click', function () { filaPrecio({}); });
+      var msg4 = h('span', { class: 'nota' });
+      var g4 = h('button', { class: 'btn', text: 'Guardar precios' });
+      g4.addEventListener('click', function () {
+        guardarAj({ precios: filasP.map(function (f) { return { modelo: f.modelo.value, desde: f.desde.value, entrada: f.entrada.value, salida: f.salida.value }; }) }, g4, msg4);
+      });
+      ajustes.appendChild(h('div', { class: 'res-acc gasto-acc' }, [otro, g4, msg4]));
+    }
+
+    cargar();
+  }
+
   function informeMensual(main) {
     try { informeEmpresa = informeEmpresa || Number(localStorage.getItem('informe-empresa')) || null; } catch (e) { /* sin localStorage */ }
     var cont = h('div', { class: 'admin informe' });

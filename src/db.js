@@ -222,6 +222,36 @@ const MIGRACIONES = [
      creado TEXT NOT NULL DEFAULT (datetime('now')),
      PRIMARY KEY (empresa_id, mes)
    );`,
+  // Gasto de IA por bot: cada llamada a Gemini que se leyó de las ejecuciones de n8n (origen = id del workflow) o que hizo
+  // el panel (origen 'panel', bot_id NULL). dia = fecha de Argentina. estimado = 1 si los tokens los estimó n8n.
+  // ia_flujos: workflows extra de cada bot (ej. el chat web); el propio del bot es bots.workflow_id.
+  // ia_cursor: última ejecución leída de cada workflow. Precios, topes y aviso van en ajustes (ia_config).
+  `CREATE TABLE ia_uso (
+     id INTEGER PRIMARY KEY,
+     bot_id INTEGER,
+     origen TEXT NOT NULL,
+     ejecucion TEXT,
+     nodo TEXT,
+     modelo TEXT,
+     entrada INTEGER NOT NULL DEFAULT 0,
+     salida INTEGER NOT NULL DEFAULT 0,
+     estimado INTEGER NOT NULL DEFAULT 0,
+     cuando TEXT NOT NULL,
+     dia TEXT NOT NULL,
+     UNIQUE (origen, ejecucion, nodo)
+   );
+   CREATE INDEX ia_uso_dia ON ia_uso (dia, bot_id);
+   CREATE TABLE ia_flujos (
+     workflow_id TEXT PRIMARY KEY,
+     bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+     nombre TEXT,
+     creado TEXT NOT NULL DEFAULT (datetime('now'))
+   );
+   CREATE TABLE ia_cursor (
+     workflow_id TEXT PRIMARY KEY,
+     ultimo INTEGER NOT NULL,
+     leido TEXT
+   );`,
 ];
 
 function migrar(db) {
