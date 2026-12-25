@@ -111,11 +111,12 @@ test('migración: los bots que se llaman Lara quedan con chat web', () => {
   const archivo = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'crm-')), 'crm.db');
   // Base "vieja": todas las migraciones menos la última, con Lara ya cargada.
   const db1 = abrir(archivo);
-  // La de chat_web es la número 6; después vienen web_contactados (7), la ficha del cliente (8), los números del equipo (9), el catálogo de la fábrica (10), el embudo (11), el resumen semanal (12) y los seguimientos (13).
+  // La de chat_web es la número 6; después vienen web_contactados (7), la ficha del cliente (8), los números del equipo (9), el catálogo de la fábrica (10), el embudo (11), el resumen semanal (12), los seguimientos (13) y la marca, el plan y el informe mensual (14).
   db1.prepare('DELETE FROM migraciones WHERE n >= 6').run();
-  db1.exec('DROP TABLE seguimientos; DROP TABLE alertas_calientes; DROP TABLE web_contactados; DROP TABLE contacto_etapas; DROP TABLE contacto_notas; DROP TABLE contacto_ia; DROP TABLE contactos; DROP TABLE copiloto_uso; DROP TABLE numeros_equipo; DROP TABLE resumenes_semanales');
+  db1.exec('DROP TABLE seguimientos; DROP TABLE alertas_calientes; DROP TABLE web_contactados; DROP TABLE contacto_etapas; DROP TABLE contacto_notas; DROP TABLE contacto_ia; DROP TABLE contactos; DROP TABLE copiloto_uso; DROP TABLE numeros_equipo; DROP TABLE resumenes_semanales; DROP TABLE informes_mensuales');
   db1.prepare("INSERT INTO empresas (id, nombre) VALUES (1, 'Herlam')").run();
   db1.prepare("INSERT INTO bots (empresa_id, nombre, instancia) VALUES (1, 'Lara', 'herlam'), (1, 'Otro', 'otro')").run();
+  db1.exec(['marca_nombre', 'marca_color', 'marca_logo', 'plan_nombre', 'plan_bots', 'plan_usuarios', 'plan_ia_mes'].map((c) => 'ALTER TABLE empresas DROP COLUMN ' + c + ';').join(' '));
   db1.exec('ALTER TABLE bots DROP COLUMN chat_web; ALTER TABLE bots DROP COLUMN catalogo; ALTER TABLE bots DROP COLUMN catalogo_token; ALTER TABLE bots DROP COLUMN catalogo_actualizado');
   db1.close();
   const db2 = abrir(archivo);

@@ -379,3 +379,41 @@ input.corto{max-width:140px}
 .alertas-cfg .cli-card h3:first-child{margin-top:0}
 .alertas-cfg .botones{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 @media (max-width:700px){.seg-fila{flex-wrap:wrap}.seg-fila .seg-acc{flex-direction:row;width:100%;justify-content:flex-end}}
+
+/* Marca blanca: logo y nombre de la empresa en la barra de arriba */
+.top .marca{display:flex;align-items:center;gap:8px;min-width:0}
+.top .marca img{height:28px;max-width:120px;object-fit:contain;border-radius:4px}
+.top .marca b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px}
+
+/* Informe del mes */
+.informe .inf-portada{display:flex;align-items:center;gap:14px;background:var(--panel);border:1px solid var(--borde);border-left:6px solid var(--marca,var(--acento));border-radius:14px;padding:14px 16px;margin:0 0 12px}
+.informe .inf-portada img{height:48px;max-width:180px;object-fit:contain}
+.informe .inf-portada b{display:block;font-size:18px}
+.informe .inf-portada span{color:var(--suave)}
+.inf-barras{display:grid;gap:6px;margin:6px 0 10px}
+.inf-barra{display:grid;grid-template-columns:minmax(120px,38%) 1fr auto;align-items:center;gap:10px;font-size:14px}
+.inf-barra .pista{height:10px;background:var(--panel2);border-radius:99px;overflow:hidden}
+.inf-barra .pista i{display:block;height:100%;background:var(--marca,var(--acento));border-radius:99px}
+.inf-barra b{font-weight:500;color:var(--suave);white-space:nowrap}
+
+/* Administrar: marca y plan de una empresa */
+.marca-plan{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin:14px 0;position:relative}
+.marca-form{background:var(--panel);border:1px solid var(--borde);border-radius:14px;padding:14px 16px}
+.marca-form h3{margin:0 0 4px;font-size:16px}
+.marca-form .btn{margin-top:14px;margin-right:8px}
+.marca-color{display:flex;gap:8px;align-items:center}
+.marca-color input[type=color]{width:52px;height:42px;padding:4px;flex:none}
+.marca-color input[type=file]{padding:7px}
+.marca-color .btn{margin:0;flex:none}
+.marca-muestra .marca-barra{display:flex;align-items:center;gap:10px;background:var(--panel2);border:1px solid var(--borde);border-radius:10px;padding:10px 12px}
+.marca-muestra .marca-barra img{height:28px;max-width:120px;object-fit:contain}
+.marca-muestra .marca-boton{margin-left:auto;background:var(--muestra,var(--acento));color:#04111F;border-radius:8px;padding:5px 12px;font-weight:600;font-size:13px}
+.grilla3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.marca-plan .cerrar{grid-column:1/-1;justify-self:start}
+@media (max-width:700px){.grilla3{grid-template-columns:1fr}.top .marca b{max-width:110px}}
+
+@media print{
+  .informe .inf-portada{border-color:#ccc;border-left-color:var(--marca,#1d6fa5)}
+  .inf-barra .pista{background:#eee}
+  .informe .kpi,.informe .sem-caja{break-inside:avoid}
+}

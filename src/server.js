@@ -22,6 +22,8 @@ const CP = require('./copiloto');
 const E = require('./equipo');
 const S = require('./semanal');
 const SG = require('./seguimientos');
+const M = require('./marca');
+const I = require('./informe');
 
 function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos, fetchFn = fetch, webpush } = {}) {
   pausas = pausas || P.crear({ db });
@@ -36,6 +38,8 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   app.decorate('semanal', semanal);
   const vigia = SG.crearVigia({ db, evolution, datos, push, numerosBots, log: (e, m) => app.log.warn(e, m) });
   app.decorate('vigia', vigia);
+  const informe = I.crear({ db, evolution, datos, push, fetchFn, numerosBots, log: (e, m) => app.log.warn(e, m) });
+  app.decorate('informe', informe);
   const cookieSegura = process.env.COOKIE_SECURE !== 'false';
 
   app.register(require('@fastify/cookie'));
@@ -106,7 +110,9 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   const clientesVisible = (u) => u?.rol === 'superadmin' || process.env.CLIENTES_PARA_TODOS === '1';
   app.get('/api/yo', async (req) => {
     const clientes = clientesVisible(req.usuario);
-    return { ...req.usuario, clientes, agendaVencidos: clientes ? SG.cuantosVencidos(db, req.usuario) : 0 };
+    // Marca blanca: la gente de una empresa con marca cargada ve su nombre, color y logo (el administrador general, la de PC Workers).
+    const marca = req.usuario.empresa_id ? M.vista(db.prepare('SELECT * FROM empresas WHERE id = ?').get(req.usuario.empresa_id)) : null;
+    return { ...req.usuario, clientes, agendaVencidos: clientes ? SG.cuantosVencidos(db, req.usuario) : 0, marca };
   });
 
   app.post('/api/cambiar-clave', async (req, rep) => {
@@ -123,7 +129,10 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   // ---------- Empresas (solo superadmin) ----------
   app.get('/api/empresas', { preHandler: soloSuper }, async () =>
     db.prepare(`SELECT e.*, (SELECT COUNT(*) FROM usuarios u WHERE u.empresa_id = e.id) AS usuarios,
-                (SELECT COUNT(*) FROM bots b WHERE b.empresa_id = e.id) AS bots FROM empresas e ORDER BY e.nombre`).all());
+                (SELECT COUNT(*) FROM usuarios u WHERE u.empresa_id = e.id AND u.activo = 1) AS usuarios_activos,
+                (SELECT COUNT(*) FROM bots b WHERE b.empresa_id = e.id) AS bots FROM empresas e ORDER BY e.nombre`).all()
+      // El logo no viaja en la lista (es pesado): va por su propia dirección.
+      .map(({ marca_logo, ...e }) => ({ ...e, marca: M.vista({ ...e, marca_logo }) })));
 
   app.post('/api/empresas', { preHandler: soloSuper }, async (req, rep) => {
     const nombre = String(req.body?.nombre || '').trim();
@@ -140,6 +149,42 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     if (nombre.length < 2 || nombre.length > 80) return falla(rep, 400, 'Poné un nombre de empresa válido');
     db.prepare('UPDATE empresas SET nombre = ?, activa = ? WHERE id = ?').run(nombre, activa, e.id);
     return { ok: true };
+  });
+
+  // ---------- Marca blanca y plan de cada empresa ----------
+  function empresaDeRuta(req, rep) {
+    const e = db.prepare('SELECT * FROM empresas WHERE id = ?').get(Number(req.params.id) || 0);
+    if (!e || !A.puedeVerEmpresa(req.usuario, e.id)) { falla(rep, 404, 'No existe esa empresa'); return null; }
+    return e;
+  }
+  app.put('/api/empresas/:id/marca', { preHandler: soloSuper, bodyLimit: 400 * 1024 }, async (req, rep) => {
+    const e = empresaDeRuta(req, rep); if (!e) return rep;
+    const v = M.validarMarca(req.body || {});
+    if (v.error) return falla(rep, 400, v.error);
+    M.guardarMarca(db, e.id, v.datos);
+    return { ok: true, marca: M.vista(db.prepare('SELECT * FROM empresas WHERE id = ?').get(e.id)) };
+  });
+  app.put('/api/empresas/:id/plan', { preHandler: soloSuper }, async (req, rep) => {
+    const e = empresaDeRuta(req, rep); if (!e) return rep;
+    const v = M.validarPlan(req.body || {});
+    if (v.error) return falla(rep, 400, v.error);
+    M.guardarPlan(db, e.id, v.datos);
+    return { ok: true, uso: usoDe(e.id) };
+  });
+  app.get('/api/empresas/:id/logo', async (req, rep) => {
+    const e = empresaDeRuta(req, rep); if (!e) return rep;
+    const l = M.logo(e);
+    if (!l) return falla(rep, 404, 'Esa empresa no tiene logo');
+    rep.header('Cache-Control', 'private, max-age=604800');
+    return rep.type(l.tipo).send(l.bytes);
+  });
+  const usoDe = (empresaId) => M.uso(db, empresaId, { iaUsados: CP.usados(db, empresaId), topeIaGeneral: CP.config().tope });
+  // Lo que usa cada empresa de su plan: el administrador de la empresa ve el suyo; el general, el de cualquiera.
+  app.get('/api/plan', { preHandler: soloAdmin }, async (req, rep) => {
+    const empresaId = req.usuario.rol === 'superadmin' ? Number(req.query.empresa) || 0 : req.usuario.empresa_id;
+    const u = empresaId && usoDe(empresaId);
+    if (!u) return falla(rep, 404, 'No existe esa empresa');
+    return u;
   });
 
   // ---------- Usuarios ----------
@@ -160,6 +205,8 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return falla(rep, 400, 'El email no es válido');
     if (!db.prepare('SELECT 1 FROM empresas WHERE id = ?').get(empresaId)) return falla(rep, 400, 'Elegí una empresa');
     if (db.prepare('SELECT 1 FROM usuarios WHERE email = ?').get(email)) return falla(rep, 400, 'Ya hay un usuario con ese email');
+    const topeUsuarios = M.falta(db, empresaId, 'usuarios');
+    if (topeUsuarios) return falla(rep, 409, topeUsuarios);
     const temporal = A.claveTemporal();
     const r = db.prepare('INSERT INTO usuarios (empresa_id, nombre, email, clave, rol) VALUES (?, ?, ?, ?, ?)')
       .run(empresaId, nombre, email, A.hashClave(temporal), rol);
@@ -181,6 +228,10 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     if (u.id === req.usuario.id) return falla(rep, 400, 'No podés cambiar tu propio usuario desde acá');
     const rol = req.body?.rol ? (req.body.rol === 'admin' ? 'admin' : 'agente') : u.rol;
     const activo = req.body?.activo != null ? (req.body.activo ? 1 : 0) : u.activo;
+    if (activo && !u.activo) {
+      const topeUsuarios = M.falta(db, u.empresa_id, 'usuarios');
+      if (topeUsuarios) return falla(rep, 409, topeUsuarios);
+    }
     db.prepare('UPDATE usuarios SET rol = ?, activo = ? WHERE id = ?').run(rol, activo, u.id);
     if (!activo) db.prepare('DELETE FROM sesiones WHERE usuario_id = ?').run(u.id);
     return { ok: true };
@@ -211,6 +262,8 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     if (!/^[a-zA-Z0-9_-]{2,40}$/.test(instancia)) return falla(rep, 400, 'La instancia va sin espacios (letras, números, - o _)');
     if (!db.prepare('SELECT 1 FROM empresas WHERE id = ?').get(b.empresa_id)) return falla(rep, 400, 'Elegí una empresa');
     if (db.prepare('SELECT 1 FROM bots WHERE instancia = ?').get(instancia)) return falla(rep, 400, 'Esa instancia ya está cargada');
+    const topeBots = M.falta(db, b.empresa_id, 'bots');
+    if (topeBots) return falla(rep, 409, topeBots);
     const r = db.prepare('INSERT INTO bots (empresa_id, nombre, instancia) VALUES (?, ?, ?)').run(b.empresa_id, nombre, instancia);
     return { id: r.lastInsertRowid };
   });
@@ -414,6 +467,8 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(instancia)) return falla(rep, 400, 'La instancia va en minúsculas, sin espacios (letras, números, - o _)');
     if (!db.prepare('SELECT 1 FROM empresas WHERE id = ?').get(b.empresa_id)) return falla(rep, 400, 'Elegí una empresa');
     if (db.prepare('SELECT 1 FROM bots WHERE instancia = ?').get(instancia)) return falla(rep, 400, 'Esa instancia ya está cargada');
+    const topeBots = M.falta(db, b.empresa_id, 'bots');
+    if (topeBots) return falla(rep, 409, topeBots);
     const v = FP.validarDatos({ ...b.datos, catalogo: b.catalogo });
     if (v.error) return falla(rep, 400, v.error);
     if (prefijoEnUso(v.datos.prefijo_gestion)) return falla(rep, 400, `El prefijo ${v.datos.prefijo_gestion} ya lo usa otro bot: elegí otro`);
@@ -877,7 +932,7 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
       motivos: C.MOTIVOS_PERDIDA,
       ia: vistaIa(iaDe(c && c.id), f.items, c),
       equipo: f.equipo,
-      copiloto: { activo: Boolean(cfg.clave), tope: cfg.tope, usados: CP.usados(db, f.empresa.id) },
+      copiloto: { activo: Boolean(cfg.clave), tope: M.topeIa(db, f.empresa.id, cfg.tope), usados: CP.usados(db, f.empresa.id) },
       seguimientos: SG.deContacto(db, c && c.id),
       asignables: SG.asignables(db, f.empresa.id),
     };
@@ -1008,7 +1063,10 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     const id = C.asegurarContacto(db, f.empresa.id, f.tel);
     const previo = iaDe(id);
     if (previo && previo.huella === huella) return { ia: vistaIa(previo, f.items, C.contacto(db, f.empresa.id, f.tel)), repetido: true };
-    if (CP.usados(db, f.empresa.id) >= cfg.tope) return falla(rep, 429, `Este mes ya se usaron los ${cfg.tope} análisis del copiloto de ${f.empresa.nombre}`);
+    const topeIa = M.topeIa(db, f.empresa.id, cfg.tope);
+    if (CP.usados(db, f.empresa.id) >= topeIa) {
+      return falla(rep, 429, topeIa ? `Este mes ya se usaron los ${topeIa} análisis del copiloto de ${f.empresa.nombre}` : `El plan de ${f.empresa.nombre} no incluye análisis del copiloto`);
+    }
     const c = C.contacto(db, f.empresa.id, f.tel);
     const contexto = [
       `Datos cargados por el equipo: nombre ${c?.nombre || f.p.nombre || 'sin cargar'}`,
@@ -1074,6 +1132,39 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     catch (e) { req.log.warn(e, 'semanal'); return falla(rep, 502, 'No pude armar el resumen'); }
   });
 
+  // ---------- Informe mensual (el dashboard para el cliente) ----------
+  // Se arma solo el día 1 a la mañana (y avisa por push); si alguien abre el último mes cerrado antes, se arma en ese momento.
+  // Los meses anteriores quedan guardados. Rehacerlo es solo del administrador general.
+  app.get('/api/informe', async (req, rep) => {
+    const empresas = empresasVisibles(req.usuario);
+    const cerrado = I.mesCerrado();
+    if (!empresas.length) return { empresas: [], empresaId: null, mes: cerrado, meses: [], informe: null, marca: null };
+    const pedida = Number(req.query.empresa) || 0;
+    const empresa = pedida ? empresas.find((e) => e.id === pedida) : empresas[0];
+    if (!empresa) return falla(rep, 404, 'No existe esa empresa');
+    let mes = I.mesValido(req.query.mes) ? req.query.mes : cerrado;
+    if (mes > cerrado) mes = cerrado; // el mes en curso todavía no terminó
+    let inf = informe.guardado(empresa.id, mes);
+    if (!inf && mes === cerrado) {
+      try { inf = await informe.armar(empresa.id, mes, req.usuario.nombre); }
+      catch (e) { req.log.warn(e, 'informe'); return falla(rep, 502, 'No pude armar el informe de este mes'); }
+    }
+    const meses = [...new Set([cerrado, ...informe.meses(empresa.id)])].sort().reverse();
+    const fila = db.prepare('SELECT * FROM empresas WHERE id = ?').get(empresa.id);
+    return {
+      empresas, empresaId: empresa.id, mes, meses, informe: inf, rehacer: req.usuario.rol === 'superadmin',
+      marca: M.vista(fila) || { nombre: fila.nombre, color: null, logo: null }, motivos: I.MOTIVOS_TEXTO,
+    };
+  });
+  app.post('/api/informe/rehacer', { preHandler: soloSuper }, async (req, rep) => {
+    const empresaId = Number(req.body?.empresa) || 0;
+    const mes = String(req.body?.mes || '');
+    if (!db.prepare('SELECT 1 FROM empresas WHERE id = ?').get(empresaId)) return falla(rep, 400, 'Elegí una empresa');
+    if (!I.mesValido(mes) || mes > I.mesCerrado()) return falla(rep, 400, 'Elegí un mes que ya haya terminado');
+    try { return { informe: await informe.armar(empresaId, mes, req.usuario.nombre) }; }
+    catch (e) { req.log.warn(e, 'informe'); return falla(rep, 502, 'No pude armar el informe'); }
+  });
+
   app.get('/salud', async () => ({ ok: true, pausas: pausas.origen }));
   // ---------- Avisos push (app instalada) ----------
   app.get('/api/push/clave', async (req) => ({ clave: push.clavePublica, activos: push.cantidad(req.usuario.id) }));
@@ -1089,13 +1180,13 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     return { ok: true, enviados: n };
   });
 
-  app.addHook('onClose', async () => { avisos.parar(); semanal.parar(); vigia.parar(); await pausas.cerrar(); if (datos) await datos.cerrar(); });
+  app.addHook('onClose', async () => { avisos.parar(); semanal.parar(); vigia.parar(); informe.parar(); await pausas.cerrar(); if (datos) await datos.cerrar(); });
   return app;
 }
 
 if (require.main === module) {
   const app = construir();
-  app.listen({ host: '0.0.0.0', port: Number(process.env.PORT) || 3000 }).then(() => { app.avisos.iniciar(); app.semanal.iniciar(); app.vigia.iniciar(); }).catch((e) => {
+  app.listen({ host: '0.0.0.0', port: Number(process.env.PORT) || 3000 }).then(() => { app.avisos.iniciar(); app.semanal.iniciar(); app.vigia.iniciar(); app.informe.iniciar(); }).catch((e) => {
     app.log.error(e);
     process.exit(1);
   });

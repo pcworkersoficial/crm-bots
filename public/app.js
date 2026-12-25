@@ -92,11 +92,13 @@
 
   // Al abrir el panel desde un aviso: ?charla=<bot>:<jid> abre esa charla, ?gestion=<número> la busca en Gestiones.
   var gestionBuscada = null;
+  var informeMes = null; // mes (YYYY-MM) a mostrar en Informe
+  var informeEmpresa = null;
   var semanaElegida = null; // lunes (YYYY-MM-DD) de la semana a mostrar en Semana
   var semanaEmpresa = null;
   (function () {
     var q = new URLSearchParams(location.search);
-    var ch = q.get('charla'), ge = q.get('gestion'), se = q.get('semana'), ag = q.get('agenda'), fi = q.get('ficha');
+    var ch = q.get('charla'), ge = q.get('gestion'), se = q.get('semana'), ag = q.get('agenda'), fi = q.get('ficha'), inf = q.get('informe');
     if (ch && /^\d+:[0-9]{6,20}@(s\.whatsapp\.net|lid)$/.test(ch)) {
       var i = ch.indexOf(':');
       vista = 'bandeja'; abrirLuego = { bot: Number(ch.slice(0, i)), jid: ch.slice(i + 1) };
@@ -106,10 +108,12 @@
       vista = 'semana'; semanaElegida = se;
     } else if (fi && /^\d+:[0-9]{10}$/.test(fi)) {
       vista = 'clientes'; fichaLuego = { empresa: Number(fi.split(':')[0]), tel: fi.split(':')[1] };
+    } else if (inf && /^\d{4}-\d{2}$/.test(inf)) {
+      vista = 'informe'; informeMes = inf;
     } else if (ag) {
       vista = 'agenda';
     }
-    if (ch || ge || se || ag || fi) history.replaceState(null, '', '/');
+    if (ch || ge || se || ag || fi || inf) history.replaceState(null, '', '/');
   })();
 
   if ('serviceWorker' in navigator) {
@@ -155,15 +159,43 @@
   }
   function limpiar() { if (timer) { clearInterval(timer); timer = null; } app.textContent = ''; }
 
+  // ---------- Marca blanca ----------
+  // La gente de una empresa con marca cargada ve su nombre, su color y su logo en el panel.
+  function luminancia(hex) {
+    var c = [1, 3, 5].map(function (i) { var v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  }
+  // Sobre el fondo oscuro del panel, un color de marca muy oscuro no se lee: se aclara mezclándolo con blanco.
+  function colorLegible(hex) {
+    var rgb = [1, 3, 5].map(function (i) { return parseInt(hex.slice(i, i + 2), 16); });
+    var out = hex, paso = 0;
+    while (luminancia(out) < 0.25 && paso < 10) {
+      paso++;
+      out = '#' + rgb.map(function (v) { var x = Math.round(v + (255 - v) * paso * 0.1); return ('0' + x.toString(16)).slice(-2); }).join('');
+    }
+    return out;
+  }
+  function aplicarMarca(m) {
+    var raiz = document.documentElement;
+    if (m && m.color && /^#[0-9a-fA-F]{6}$/.test(m.color)) raiz.style.setProperty('--acento', colorLegible(m.color));
+    else raiz.style.removeProperty('--acento');
+    document.title = (m && m.nombre ? m.nombre : 'CRM · PC Workers') + (m && m.nombre ? ' · Panel' : '');
+  }
+  function marcaCabecera() {
+    var m = yo && yo.marca;
+    if (!m) return h('b', { text: 'CRM' });
+    return h('span', { class: 'marca' }, [m.logo ? h('img', { src: m.logo, alt: '' }) : null, h('b', { text: m.nombre || 'CRM' })]);
+  }
+
   // ---------- pantallas ----------
   function pintar() {
     limpiar();
-    if (!yo) return login();
+    if (!yo) { aplicarMarca(null); return login(); }
     if (yo.debe_cambiar_clave) return cambiarClave(true);
     app.appendChild(barra());
     var main = h('main');
     app.appendChild(main);
-    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else if (vista === 'clientes') clientes(main); else if (vista === 'embudo') embudo(main); else if (vista === 'semana') semana(main); else if (vista === 'agenda') agenda(main); else resumen(main);
+    if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else if (vista === 'clientes') clientes(main); else if (vista === 'embudo') embudo(main); else if (vista === 'semana') semana(main); else if (vista === 'agenda') agenda(main); else if (vista === 'informe') informeMensual(main); else resumen(main);
   }
 
   function login() {
@@ -213,8 +245,8 @@
     }
     var esAdmin = yo.rol === 'superadmin' || yo.rol === 'admin';
     return h('header', { class: 'top' }, [
-      h('b', { text: 'CRM' }),
-      h('nav', {}, [tab('resumen', 'Resumen'), tab('semana', 'Semana'), tab('bandeja', 'Charlas'), yo.clientes ? tab('clientes', 'Clientes') : null, yo.clientes ? tab('embudo', 'Embudo') : null, yo.clientes ? tab('agenda', 'Agenda', yo.agendaVencidos) : null, tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
+      marcaCabecera(),
+      h('nav', {}, [tab('resumen', 'Resumen'), tab('semana', 'Semana'), tab('informe', 'Informe'), tab('bandeja', 'Charlas'), yo.clientes ? tab('clientes', 'Clientes') : null, yo.clientes ? tab('embudo', 'Embudo') : null, yo.clientes ? tab('agenda', 'Agenda', yo.agendaVencidos) : null, tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), esAdmin ? tab('admin', 'Administrar') : null]),
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         crearBotonInstalar(),
@@ -1253,6 +1285,181 @@
     cargar();
   }
 
+  // ---------- Informe del mes (dashboard para el cliente) ----------
+  // Lo que pasó con los bots de la empresa en un mes cerrado, con su marca, listo para imprimir o guardar en PDF.
+  var NOMBRES_MES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  var ETAPA_TXT = { consulta: 'Consulta', presupuesto: 'Presupuesto', negociacion: 'Negociación' };
+  function nombreMes(m) { return NOMBRES_MES[Number(m.slice(5, 7)) - 1] + ' de ' + m.slice(0, 4); }
+  function duracionTxt(seg) {
+    if (seg == null) return '—';
+    if (seg < 60) return seg + ' s';
+    if (seg < 3600) return Math.round(seg / 60) + ' min';
+    var hs = seg / 3600;
+    return String(hs < 10 ? Math.round(hs * 10) / 10 : Math.round(hs)).replace('.', ',') + ' h';
+  }
+  function pesosTxt(n) { return '$' + Math.round(n || 0).toLocaleString('es-AR'); }
+  function informeMensual(main) {
+    try { informeEmpresa = informeEmpresa || Number(localStorage.getItem('informe-empresa')) || null; } catch (e) { /* sin localStorage */ }
+    var cont = h('div', { class: 'admin informe' });
+    main.appendChild(cont);
+    var selEmpresa = h('select', { 'aria-label': 'Empresa', hidden: true });
+    var selMes = h('select', { 'aria-label': 'Mes' });
+    var copiar = h('button', { class: 'btn sec', text: 'Copiar texto', hidden: true });
+    var rehacer = h('button', { class: 'btn sec', text: 'Rehacer', hidden: true, title: 'Vuelve a leer el mes y a armar los temas' });
+    var imprimir = h('button', { class: 'btn sec', text: 'Imprimir o guardar PDF', on: { click: function () { window.print(); } } });
+    cont.appendChild(h('div', { class: 'res-cab' }, [h('h2', { text: 'Informe del mes' }), h('div', { class: 'res-acc' }, [selEmpresa, selMes, copiar, rehacer, imprimir])]));
+    var cuerpo = h('div', {}, [h('p', { class: 'cargando', text: 'Armando el informe del mes…' })]);
+    cont.appendChild(cuerpo);
+    var datos = null;
+
+    selEmpresa.addEventListener('change', function () {
+      informeEmpresa = Number(selEmpresa.value) || null;
+      try { localStorage.setItem('informe-empresa', String(informeEmpresa || '')); } catch (e) { /* nada */ }
+      informeMes = null; cargar();
+    });
+    selMes.addEventListener('change', function () { informeMes = selMes.value; cargar(); });
+    copiar.addEventListener('click', function () {
+      if (!datos || !datos.informe) return;
+      var t = datos.informe.texto;
+      (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () {
+        copiar.textContent = 'Copiado'; setTimeout(function () { copiar.textContent = 'Copiar texto'; }, 2000);
+      }).catch(function () { window.prompt('Copiá el texto:', t); });
+    });
+    rehacer.addEventListener('click', function () {
+      if (!datos || !window.confirm('¿Rehacer el informe de este mes? Vuelve a leer las charlas y a armar los temas.')) return;
+      rehacer.disabled = true;
+      api('POST', '/api/informe/rehacer', { empresa: datos.empresaId, mes: datos.mes })
+        .then(function () { cargar(); }).catch(function (x) { window.alert(x.message); }).finally(function () { rehacer.disabled = false; });
+    });
+
+    function cargar() {
+      selMes.disabled = true;
+      var q = [];
+      if (informeEmpresa) q.push('empresa=' + informeEmpresa);
+      if (informeMes) q.push('mes=' + encodeURIComponent(informeMes));
+      api('GET', '/api/informe' + (q.length ? '?' + q.join('&') : '')).then(function (r) {
+        datos = r;
+        informeEmpresa = r.empresaId;
+        selEmpresa.textContent = '';
+        r.empresas.forEach(function (e) { selEmpresa.appendChild(h('option', { value: e.id, text: e.nombre })); });
+        selEmpresa.value = String(r.empresaId || '');
+        selEmpresa.hidden = r.empresas.length < 2;
+        selMes.textContent = '';
+        r.meses.forEach(function (m) { selMes.appendChild(h('option', { value: m, text: nombreMes(m).replace(/^./, function (c) { return c.toUpperCase(); }) })); });
+        selMes.value = r.mes;
+        copiar.hidden = !r.informe;
+        rehacer.hidden = !r.rehacer;
+        dibujar();
+      }).catch(function (x) {
+        if (x.datos && x.datos.error && /empresa/.test(x.datos.error) && informeEmpresa) { informeEmpresa = null; return cargar(); }
+        cuerpo.textContent = ''; cuerpo.appendChild(h('div', { class: 'vacio', text: x.message }));
+      }).finally(function () { selMes.disabled = false; });
+    }
+
+    // "+20% contra noviembre". menosEsMejor: para tiempos (bajar es bueno).
+    function comparar(actual, anterior, menosEsMejor) {
+      if (anterior == null || actual == null) return null;
+      var mesAnt = NOMBRES_MES[(Number(datos.mes.slice(5, 7)) + 10) % 12];
+      if (actual === anterior) return { txt: 'igual que en ' + mesAnt, tono: '' };
+      if (!anterior) return { txt: 'en ' + mesAnt + ' fue 0', tono: '' };
+      var pct = Math.round(((actual - anterior) / anterior) * 100);
+      var mejor = menosEsMejor ? pct < 0 : pct > 0;
+      return { txt: (pct > 0 ? '+' : '') + pct + '% contra ' + mesAnt, tono: mejor ? 'bien' : 'alerta' };
+    }
+    function kpiI(titulo, valor, nota, tono) {
+      return h('div', { class: 'kpi' }, [h('small', { text: titulo }), h('b', { text: String(valor) }), nota ? h('span', { class: 'nota ' + (tono || ''), text: nota }) : null]);
+    }
+    function barras(filas) {
+      var max = Math.max.apply(null, filas.map(function (f) { return f.n; }).concat([1]));
+      return h('div', { class: 'inf-barras' }, filas.map(function (f) {
+        return h('div', { class: 'inf-barra' }, [
+          h('span', { class: 'et', text: f.txt }),
+          h('span', { class: 'pista' }, [(function () { var i = h('i'); i.style.width = Math.max(2, Math.round((f.n / max) * 100)) + '%'; return i; })()]),
+          h('b', { text: f.valor != null ? f.valor : String(f.n) }),
+        ]);
+      }));
+    }
+
+    function dibujar() {
+      cuerpo.textContent = '';
+      cont.style.removeProperty('--marca');
+      if (!datos.empresas.length) { cuerpo.appendChild(h('div', { class: 'vacio', text: 'Tu empresa todavía no tiene bots.' })); return; }
+      var r = datos.informe, m = datos.marca || {};
+      if (m.color) cont.style.setProperty('--marca', m.color);
+      cuerpo.appendChild(h('div', { class: 'inf-portada' }, [
+        m.logo ? h('img', { src: m.logo, alt: m.nombre || '' }) : null,
+        h('div', {}, [h('b', { text: m.nombre || '' }), h('span', { text: 'Informe de ' + nombreMes(datos.mes) })]),
+      ]));
+      if (!r) { cuerpo.appendChild(h('div', { class: 'vacio', text: 'No hay informe guardado de ese mes.' })); return; }
+      var pl = function (n, uno, varios) { return n + ' ' + (n === 1 ? uno : varios); };
+      var ant = r.anterior || {};
+      cuerpo.appendChild(h('p', { class: 'sem-frase', text: !r.total ? 'En ' + nombreMes(r.mes) + ' nadie le escribió al bot.'
+        : 'En ' + nombreMes(r.mes) + ' ' + (r.total === 1 ? 'le escribió 1 persona' : 'le escribieron ' + r.total + ' personas') + ' al bot.' }));
+      var cTot = comparar(r.total, ant.total);
+      var cTiempo = comparar(r.tiempos.medianaSeg, ant.medianaSeg, true);
+      cuerpo.appendChild(h('div', { class: 'kpis' }, [
+        kpiI('Personas', r.total, cTot ? cTot.txt : 'sin contar al equipo', cTot && cTot.tono),
+        kpiI('Por WhatsApp', r.whatsapp), kpiI('Por la web', r.web),
+        kpiI('Dejaron sus datos', r.conDatos, r.conDatos ? 'en el chat de la web' : ''),
+        kpiI('Tiempo de respuesta', duracionTxt(r.tiempos.medianaSeg), cTiempo ? cTiempo.txt : (r.tiempos.contestadas ? 'mediana, por WhatsApp' : 'sin charlas por WhatsApp'), cTiempo && cTiempo.tono),
+        kpiI('Contestadas en 5 min', r.tiempos.rapidasPct == null ? '—' : r.tiempos.rapidasPct + '%', r.tiempos.sinRespuesta ? pl(r.tiempos.sinRespuesta, 'quedó sin respuesta', 'quedaron sin respuesta') : 'ninguna sin respuesta', r.tiempos.sinRespuesta ? 'alerta' : 'bien'),
+        kpiI('Gestiones nuevas', r.gestiones.nuevas, r.gestiones.nuevas ? pl(r.gestiones.resueltas, 'resuelta', 'resueltas') : ''),
+        kpiI('Tiempo para resolver', r.gestiones.medianaHorasResolver == null ? '—' : String(r.gestiones.medianaHorasResolver).replace('.', ',') + ' h', 'mediana de las gestiones del mes'),
+      ]));
+
+      if (r.embudo) {
+        var e = r.embudo;
+        var ventas = h('section', { class: 'sem-caja' }, [h('h3', { text: 'Ventas del mes' })]);
+        var cGan = comparar(e.ganados, ant.ganados);
+        ventas.appendChild(h('div', { class: 'kpis' }, [
+          kpiI('Negocios nuevos', e.nuevos), kpiI('Ganados', e.ganados, e.montoGanado ? pesosTxt(e.montoGanado) : (cGan ? cGan.txt : ''), 'bien'),
+          kpiI('Perdidos', e.perdidos), kpiI('Se cerraron ganados', e.conversionPct == null ? '—' : e.conversionPct + '%', 'de los que se cerraron'),
+        ]));
+        ventas.appendChild(h('p', { class: 'nota', text: e.abiertos.cantidad ? 'Quedan ' + pl(e.abiertos.cantidad, 'negocio abierto', 'negocios abiertos') + (e.abiertos.monto ? ' por ' + pesosTxt(e.abiertos.monto) : '') + ':' : 'No quedan negocios abiertos.' }));
+        if (e.abiertos.cantidad) {
+          ventas.appendChild(barras(Object.keys(ETAPA_TXT).map(function (k) {
+            var x = e.abiertosPorEtapa[k] || { cantidad: 0, monto: 0 };
+            return { txt: ETAPA_TXT[k], n: x.cantidad, valor: x.cantidad + (x.monto ? ' · ' + pesosTxt(x.monto) : '') };
+          })));
+        }
+        var mot = Object.keys(e.motivos || {});
+        if (mot.length) {
+          ventas.appendChild(h('p', { class: 'nota', text: 'Por qué se perdieron:' }));
+          ventas.appendChild(barras(mot.sort(function (a, b) { return e.motivos[b] - e.motivos[a]; }).map(function (k) {
+            var t = (datos.motivos && datos.motivos[k]) || k;
+            return { txt: t.charAt(0).toUpperCase() + t.slice(1), n: e.motivos[k] };
+          })));
+        }
+        cuerpo.appendChild(ventas);
+      }
+
+      var temas = h('section', { class: 'sem-caja' }, [h('h3', { text: 'Qué preguntaron' })]);
+      if (r.temas && r.temas.length) {
+        temas.appendChild(barras(r.temas.map(function (t) { return { txt: t.tema, n: t.personas || 0, valor: t.personas ? pl(t.personas, 'persona', 'personas') : '' }; })));
+      } else {
+        temas.appendChild(h('p', { class: 'nota', text: r.ia === 'sin-consultas' ? 'No hubo consultas este mes (solo saludos o nada).'
+          : r.ia === 'sin-clave' ? 'Los temas se arman con IA y el panel todavía no tiene la clave de Gemini.'
+          : 'No pude armar los temas esta vez.' }));
+      }
+      if (r.destacado) temas.appendChild(h('p', { class: 'nota alerta sem-destacado', text: 'Para mirar: ' + r.destacado }));
+      cuerpo.appendChild(temas);
+
+      if (r.gestionesSinResolver) {
+        cuerpo.appendChild(h('section', { class: 'sem-caja no-imprimir' }, [h('h3', { text: 'Gestiones sin resolver hoy' }),
+          h('p', { class: 'nota alerta', text: pl(r.gestionesSinResolver, 'gestión sigue abierta', 'gestiones siguen abiertas') + ' (contando las de meses anteriores).' }),
+          h('button', { class: 'btn sec', text: 'Ver en Gestiones', on: { click: function () { vista = 'gestiones'; pintar(); } } })]));
+      }
+
+      var pie = 'Del ' + r.primero.slice(8) + '/' + r.primero.slice(5, 7) + ' al ' + r.ultimo.slice(8) + '/' + r.ultimo.slice(5, 7) + '. Sin contar los números del equipo ni las pruebas.';
+      if (r.bots && r.bots.length) pie += ' Bots: ' + r.bots.join(', ') + '.';
+      if (r.creado) pie += ' Armado el ' + new Date(r.creado.replace(' ', 'T') + 'Z').toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + '.';
+      if (r.errores && r.errores.length) pie += ' No pude leer: ' + r.errores.join(', ') + '.';
+      if (r.incompletos && r.incompletos.length) pie += ' En ' + r.incompletos.join(', ') + ' hubo tantos mensajes que no llegué a leer el principio del mes.';
+      cuerpo.appendChild(h('p', { class: 'nota chica', text: pie }));
+    }
+    cargar();
+  }
+
   // ---------- Embudo: los negocios de la empresa por etapa ----------
   // Tablero con una columna por etapa. Se mueve una tarjeta arrastrándola o con "Mover a…".
   // Abajo, los que charlaron hace poco y todavía no tienen etapa (con la sugerencia del copiloto si la hay).
@@ -1715,18 +1922,27 @@
       cont.appendChild(h('h2', { text: 'Empresas' })); cont.appendChild(box);
       var nom = h('input', { placeholder: 'Nombre de la empresa' });
       var err = h('p', { class: 'error' });
+      var editor = h('div');
+      var abierta = null; // empresa con el editor de marca y plan abierto
       function cargar() {
         return api('GET', '/api/empresas').then(function (l) {
           empresas = l; box.textContent = '';
-          var t = h('table', {}, [h('tr', {}, [h('th', { text: 'Empresa' }), h('th', { text: 'Usuarios' }), h('th', { text: 'Bots' }), h('th', { text: 'Estado' }), h('th')])]);
+          var deTope = function (n, tope) { return tope == null ? String(n) : n + ' de ' + tope; };
+          var t = h('table', {}, [h('tr', {}, [h('th', { text: 'Empresa' }), h('th', { text: 'Plan' }), h('th', { text: 'Usuarios activos' }), h('th', { text: 'Bots' }), h('th', { text: 'Estado' }), h('th')])]);
           l.forEach(function (e) {
-            t.appendChild(h('tr', {}, [h('td', { text: e.nombre }), h('td', { text: String(e.usuarios) }), h('td', { text: String(e.bots) }),
+            t.appendChild(h('tr', {}, [h('td', {}, [e.nombre, e.marca ? h('span', { class: 'tag ok', text: 'Con marca' }) : null]),
+              h('td', { text: e.plan_nombre || '—' }),
+              h('td', { text: deTope(e.usuarios_activos, e.plan_usuarios) }), h('td', { text: deTope(e.bots, e.plan_bots) }),
               h('td', {}, [h('span', { class: 'tag' + (e.activa ? '' : ' off'), text: e.activa ? 'Activa' : 'Pausada' })]),
-              h('td', {}, [h('button', { class: 'btn sec', text: e.activa ? 'Pausar' : 'Activar', on: { click: function () {
-                api('PATCH', '/api/empresas/' + e.id, { activa: !e.activa }).then(recargarTodo);
-              } } })])]));
+              h('td', { class: 'acciones' }, [
+                h('button', { class: 'btn sec', text: 'Marca y plan', on: { click: function () { abierta = e.id; editorMarcaPlan(editor, e, recargarTodo); editor.scrollIntoView({ behavior: 'smooth', block: 'start' }); } } }),
+                h('button', { class: 'btn sec', text: e.activa ? 'Pausar' : 'Activar', on: { click: function () {
+                  api('PATCH', '/api/empresas/' + e.id, { activa: !e.activa }).then(recargarTodo);
+                } } })])]));
           });
           box.appendChild(t);
+          box.appendChild(editor);
+          if (abierta && !editor.childNodes.length) abierta = null;
           box.appendChild(h('form', { class: 'form', on: { submit: function (ev) {
             ev.preventDefault(); err.textContent = '';
             api('POST', '/api/empresas', { nombre: nom.value }).then(function () { nom.value = ''; recargarTodo(); }).catch(function (x) { err.textContent = x.message; });
@@ -1735,6 +1951,125 @@
         });
       }
       return cargar;
+    }
+
+    // Marca blanca y plan de una empresa (solo el administrador general).
+    function editorMarcaPlan(donde, e, alGuardar) {
+      donde.textContent = '';
+      var marca = e.marca || {};
+      var nombre = h('input', { maxlength: 60, placeholder: e.nombre, value: marca.nombre && marca.nombre !== e.nombre ? marca.nombre : '' });
+      var colorTxt = h('input', { maxlength: 7, placeholder: '#1D7FE3', value: marca.color || '' });
+      var colorSel = h('input', { type: 'color', value: marca.color || '#1D7FE3', 'aria-label': 'Elegir color' });
+      var archivo = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+      var logoNuevo; // undefined = no cambia, '' = sacarlo, data URL = nuevo
+      var muestra = h('div', { class: 'marca-muestra' });
+      var errM = h('p', { class: 'error' });
+      function pintarMuestra() {
+        muestra.textContent = '';
+        var c = /^#[0-9a-fA-F]{6}$/.test(colorTxt.value) ? colorTxt.value : '';
+        if (c) muestra.style.setProperty('--muestra', colorLegible(c)); else muestra.style.removeProperty('--muestra');
+        var src = logoNuevo === undefined ? marca.logo : logoNuevo;
+        muestra.appendChild(h('div', { class: 'marca-barra' }, [src ? h('img', { src: src, alt: '' }) : null, h('b', { text: nombre.value.trim() || e.nombre }), h('span', { class: 'marca-boton', text: 'Botón' })]));
+      }
+      colorSel.addEventListener('input', function () { colorTxt.value = colorSel.value.toUpperCase(); pintarMuestra(); });
+      colorTxt.addEventListener('input', function () { if (/^#[0-9a-fA-F]{6}$/.test(colorTxt.value)) colorSel.value = colorTxt.value; pintarMuestra(); });
+      nombre.addEventListener('input', pintarMuestra);
+      // El logo se achica en el navegador (hasta 480 x 160) y se guarda como PNG: pesa poco y no puede traer código.
+      archivo.addEventListener('change', function () {
+        var f = archivo.files && archivo.files[0]; errM.textContent = '';
+        if (!f) return;
+        if (!/^image\/(png|jpeg|webp)$/.test(f.type)) { errM.textContent = 'El logo tiene que ser PNG, JPG o WEBP'; return; }
+        var lector = new FileReader();
+        lector.onload = function () {
+          var img = new Image();
+          img.onload = function () {
+            var esc = Math.min(1, 480 / img.width, 160 / img.height);
+            var cv = document.createElement('canvas');
+            cv.width = Math.max(1, Math.round(img.width * esc)); cv.height = Math.max(1, Math.round(img.height * esc));
+            cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+            logoNuevo = cv.toDataURL('image/png');
+            pintarMuestra();
+          };
+          img.onerror = function () { errM.textContent = 'No pude abrir esa imagen'; };
+          img.src = lector.result;
+        };
+        lector.readAsDataURL(f);
+      });
+      var sacar = h('button', { class: 'btn sec', type: 'button', text: 'Sacar logo', on: { click: function () { logoNuevo = ''; archivo.value = ''; pintarMuestra(); } } });
+      var formMarca = h('form', { class: 'marca-form', on: { submit: function (ev) {
+        ev.preventDefault(); errM.textContent = '';
+        var cuerpo = { nombre: nombre.value, color: colorTxt.value.trim() };
+        if (logoNuevo !== undefined) cuerpo.logo = logoNuevo;
+        api('PUT', '/api/empresas/' + e.id + '/marca', cuerpo).then(function (r) {
+          e.marca = r.marca; marca = r.marca || {}; logoNuevo = undefined; errM.textContent = '';
+          okM.hidden = false; setTimeout(function () { okM.hidden = true; }, 2500); pintarMuestra(); alGuardar();
+        }).catch(function (x) { errM.textContent = x.message; });
+      } } }, [
+        h('h3', { text: 'Marca de ' + e.nombre }),
+        h('p', { class: 'nota', text: 'Es lo que ve la gente de ' + e.nombre + ' al entrar al panel y lo que sale en su informe del mes. Vacío = se ve como PC Workers.' }),
+        h('label', { text: 'Nombre comercial' }), nombre,
+        h('label', { text: 'Color principal' }), h('div', { class: 'marca-color' }, [colorSel, colorTxt]),
+        h('label', { text: 'Logo (PNG, JPG o WEBP)' }), h('div', { class: 'marca-color' }, [archivo, sacar]),
+        h('label', { text: 'Así se ve' }), muestra,
+        h('button', { class: 'btn', type: 'submit', text: 'Guardar marca' }),
+      ]);
+      var okM = h('span', { class: 'nota bien', text: 'Guardado', hidden: true });
+      formMarca.appendChild(okM); formMarca.appendChild(errM);
+
+      var tope = function (v) { return v == null ? '' : String(v); };
+      var planNom = h('input', { maxlength: 40, placeholder: 'Ej: Bot + CRM', value: e.plan_nombre || '' });
+      var planBots = h('input', { type: 'number', min: 0, placeholder: 'Sin tope', value: tope(e.plan_bots) });
+      var planUsu = h('input', { type: 'number', min: 0, placeholder: 'Sin tope', value: tope(e.plan_usuarios) });
+      var planIa = h('input', { type: 'number', min: 0, placeholder: 'El general', value: tope(e.plan_ia_mes) });
+      var usoP = h('p', { class: 'nota' });
+      var errP = h('p', { class: 'error' });
+      function pintarUso(u) {
+        if (!u) return;
+        var t = function (x) { return x.usados + (x.tope == null ? ' (sin tope)' : ' de ' + x.tope); };
+        usoP.textContent = 'Hoy usa: ' + t(u.bots) + ' bots, ' + t(u.usuarios) + ' usuarios activos y ' + t(u.ia) + ' análisis del copiloto este mes.';
+      }
+      api('GET', '/api/plan?empresa=' + e.id).then(pintarUso).catch(function () {});
+      var formPlan = h('form', { class: 'marca-form', on: { submit: function (ev) {
+        ev.preventDefault(); errP.textContent = '';
+        api('PUT', '/api/empresas/' + e.id + '/plan', { nombre: planNom.value, bots: planBots.value, usuarios: planUsu.value, ia_mes: planIa.value })
+          .then(function (r) { pintarUso(r.uso); okP.hidden = false; setTimeout(function () { okP.hidden = true; }, 2500); alGuardar(); })
+          .catch(function (x) { errP.textContent = x.message; });
+      } } }, [
+        h('h3', { text: 'Plan de ' + e.nombre }),
+        h('p', { class: 'nota', text: 'Topes de lo que puede usar. Vacío = sin tope. Si llega al tope, el panel no deja sumar más y avisa.' }),
+        h('label', { text: 'Nombre del plan' }), planNom,
+        h('div', { class: 'grilla3' }, [
+          h('div', {}, [h('label', { text: 'Bots' }), planBots]),
+          h('div', {}, [h('label', { text: 'Usuarios activos' }), planUsu]),
+          h('div', {}, [h('label', { text: 'Análisis de IA por mes' }), planIa]),
+        ]),
+        usoP,
+        h('button', { class: 'btn', type: 'submit', text: 'Guardar plan' }),
+      ]);
+      var okP = h('span', { class: 'nota bien', text: 'Guardado', hidden: true });
+      formPlan.appendChild(okP); formPlan.appendChild(errP);
+      donde.appendChild(h('div', { class: 'marca-plan' }, [formMarca, formPlan,
+        h('button', { class: 'btn sec cerrar', type: 'button', text: 'Cerrar', on: { click: function () { donde.textContent = ''; } } })]));
+      pintarMuestra();
+    }
+
+    // Para el administrador de una empresa: lo que usa de su plan.
+    function seccionPlan() {
+      var box = h('div');
+      cont.appendChild(h('h2', { text: 'Tu plan' })); cont.appendChild(box);
+      return function () {
+        return api('GET', '/api/plan').then(function (u) {
+          box.textContent = '';
+          var k = function (titulo, x, nota) {
+            var lleno = x.tope != null && x.usados >= x.tope;
+            return h('div', { class: 'kpi' }, [h('small', { text: titulo }), h('b', { text: x.tope == null ? String(x.usados) : x.usados + ' de ' + x.tope }),
+              h('span', { class: 'nota ' + (lleno ? 'alerta' : ''), text: lleno ? 'llegaste al tope del plan' : nota })]);
+          };
+          if (u.plan) box.appendChild(h('p', { class: 'nota', text: 'Plan: ' + u.plan }));
+          box.appendChild(h('div', { class: 'kpis' }, [k('Bots', u.bots, u.bots.tope == null ? 'sin tope' : ''), k('Usuarios activos', u.usuarios, u.usuarios.tope == null ? 'sin tope' : ''),
+            k('Análisis de IA este mes', u.ia, 'del copiloto de la ficha')]));
+        }).catch(function () { box.textContent = ''; });
+      };
     }
 
     function selectorEmpresa() {
@@ -2256,6 +2591,7 @@
       return { cargar: cargar, editar: editar, qr: mostrarQr, probar: probar };
     }
 
+    var cargarPlan = !esSuper && yo.rol === 'admin' ? seccionPlan() : null;
     var cargarCon = seccionConexion();
     var cargarEmp = esSuper ? seccionEmpresas() : null;
     var cargarBots = esSuper ? seccionBots() : null;
@@ -2265,14 +2601,14 @@
     var cargarAlertas = esSuper ? seccionAlertas() : null;
     function recargarTodo() {
       return (cargarEmp ? cargarEmp() : Promise.resolve()).then(function () {
-        return Promise.all([cargarBots ? cargarBots() : null, cargarCon(), cargarUsu(), cargarEq(), cargarAlertas ? cargarAlertas() : null, fabrica ? fabrica.cargar() : null]);
+        return Promise.all([cargarBots ? cargarBots() : null, cargarCon(), cargarUsu(), cargarEq(), cargarAlertas ? cargarAlertas() : null, fabrica ? fabrica.cargar() : null, cargarPlan ? cargarPlan() : null]);
       });
     }
     recargarTodo();
   }
 
   function cargarYo() {
-    return api('GET', '/api/yo').then(function (u) { yo = u; pintar(); revisarAvisos(); }).catch(function () { yo = null; pintar(); });
+    return api('GET', '/api/yo').then(function (u) { yo = u; aplicarMarca(u.marca); pintar(); revisarAvisos(); }).catch(function () { yo = null; pintar(); });
   }
   cargarYo();
 })();

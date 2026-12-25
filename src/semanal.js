@@ -60,8 +60,12 @@ const esRelleno = (t) => !t || /^(?:\d{1,2}|hola+|holi|buenas?|buen d[ií]a|buen
 
 // Junta lo de la semana para los bots de una empresa.
 // excl: Set de teléfonos (últimos 10 dígitos) del equipo y de los propios bots.
-async function recolectar({ bots, evolution, datos, db, excl = new Set(), desde, hasta, log = () => {} }) {
+// maxPaginas: tope de lectura en Evolution (el informe del mes lee más). tiempos: además junta, por charla, los mensajes
+// del cliente y del negocio (bot o equipo) para medir cuánto se tarda en contestar.
+async function recolectar({ bots, evolution, datos, db, excl = new Set(), desde, hasta, log = () => {}, maxPaginas = MAX_PAGINAS, tiempos = false }) {
   const errores = [];
+  const incompletos = []; // bots en los que se llegó al tope de lectura sin llegar al principio del período
+  const eventos = new Map(); // charla → [{ ms, deMi }] (solo con tiempos)
   const wa = new Map();   // clave persona → { textos }
   const web = new Map();
   const conDatos = [];
@@ -71,7 +75,7 @@ async function recolectar({ bots, evolution, datos, db, excl = new Set(), desde,
   await Promise.all(bots.map(async (b) => {
     // WhatsApp: mensajes que entraron en la semana (Evolution guarda todo, contesten el bot o una persona).
     try {
-      for (let p = 1; p <= MAX_PAGINAS; p++) {
+      for (let p = 1; p <= maxPaginas; p++) {
         const resp = await evolution.mensajesTodos(b.instancia, p);
         const arr = Array.isArray(resp) ? resp : resp?.messages?.records || resp?.records || [];
         if (!arr.length) break;
@@ -80,10 +84,17 @@ async function recolectar({ bots, evolution, datos, db, excl = new Set(), desde,
           const ms = (Number(m.messageTimestamp) || 0) * 1000;
           masViejo = Math.min(masViejo, ms);
           const jid = m.key?.remoteJid || '';
-          if (ms < desde || ms >= hasta || m.key?.fromMe || !jid || jid.endsWith('@g.us') || jid.endsWith('@broadcast')) continue;
+          if (ms < desde || ms >= hasta || !jid || jid.endsWith('@g.us') || jid.endsWith('@broadcast')) continue;
           const real = String(m.key?.remoteJidAlt || (jid.endsWith('@lid') ? '' : jid)).split('@')[0];
           const tel = E.tel10(real);
           if (tel && excl.has(tel)) continue;
+          if (tiempos) {
+            const k = b.id + ':' + jid;
+            const ev = eventos.get(k) || [];
+            ev.push({ ms, deMi: Boolean(m.key?.fromMe) });
+            eventos.set(k, ev);
+          }
+          if (m.key?.fromMe) continue;
           const clave = b.empresa_id + ':' + (tel || jid);
           const pers = wa.get(clave) || { textos: [] };
           const t = recortar(evo.textoDeMensaje(m), 300);
@@ -92,6 +103,7 @@ async function recolectar({ bots, evolution, datos, db, excl = new Set(), desde,
         }
         const paginas = resp?.messages?.pages ?? resp?.pages ?? 1;
         if (masViejo < desde || p >= paginas) break;
+        if (p === maxPaginas) incompletos.push(b.nombre);
       }
     } catch (e) { log(e, 'semanal: whatsapp ' + b.instancia); errores.push(b.nombre + ' (WhatsApp)'); }
 
@@ -115,7 +127,8 @@ async function recolectar({ bots, evolution, datos, db, excl = new Set(), desde,
     // Gestiones: las nuevas de la semana y las que siguen sin resolver (estado del panel).
     try {
       const gs = G.conEstado(db, await datos.gestiones(b.instancia, null));
-      const corta = (g) => ({ numero: g.numero, area: g.area, nombre: recortar(g.nombre, 60), estado: g.estado, creado: g.creado, bot: b.nombre });
+      const corta = (g) => ({ numero: g.numero, area: g.area, nombre: recortar(g.nombre, 60), estado: g.estado, creado: g.creado, bot: b.nombre,
+        resuelta: g.estado === 'resuelta' ? g.estadoActualizado || null : null });
       gestionesNuevas = gestionesNuevas.concat(gs.filter((g) => { const ms = Date.parse(g.creado || ''); return ms >= desde && ms < hasta; }).map(corta));
       gestionesAbiertas = gestionesAbiertas.concat(gs.filter((g) => g.estado !== 'resuelta').map(corta));
     } catch (e) { log(e, 'semanal: gestiones ' + b.nombre); errores.push(b.nombre + ' (gestiones)'); }
@@ -134,12 +147,14 @@ async function recolectar({ bots, evolution, datos, db, excl = new Set(), desde,
     gestionesNuevas: gestionesNuevas.sort(porFecha),
     gestionesAbiertas: gestionesAbiertas.sort(porFecha),
     errores,
+    incompletos,
+    ...(tiempos ? { eventos: [...eventos.values()] } : {}),
   };
 }
 
-function instruccionesTemas(negocio) {
+function instruccionesTemas(negocio, periodo = 'esta semana') {
   return [
-    `Te paso los mensajes que clientes le escribieron esta semana al asistente virtual de ${negocio}.`,
+    `Te paso los mensajes que clientes le escribieron ${periodo} al asistente virtual de ${negocio}.`,
     'Cada bloque es una persona distinta. Agrupá las consultas en hasta 5 temas, de pocas palabras cada uno, en español rioplatense,',
     'con cuántas personas preguntaron por cada tema. Ignorá saludos sueltos, números de menú y mensajes donde solo dejan sus datos.',
     'destacado: una oración corta con algo que el equipo debería mirar (un reclamo, un problema técnico, una oportunidad de venta).',
@@ -152,12 +167,12 @@ function instruccionesTemas(negocio) {
 const SIN_DATOS = /\b\d[\d\s-]{6,}\d\b|[\w.+-]+@[\w-]+\.[\w.]+/g; // teléfonos y mails que se le hayan escapado al modelo
 
 // Agrupa las consultas en temas con Gemini. Sin clave o sin consultas devuelve temas vacíos (el resumen igual sirve).
-async function temas({ charlas, negocio, fetchFn = fetch, cfg = CP.config() }) {
+async function temas({ charlas, negocio, fetchFn = fetch, cfg = CP.config(), periodo }) {
   if (!charlas.length) return { temas: [], destacado: '', ia: 'sin-consultas' };
   if (!cfg.clave) return { temas: [], destacado: '', ia: 'sin-clave' };
   const texto = charlas.slice(0, MAX_PERSONAS_IA).map((c, i) => `Persona ${i + 1}:\n- ` + c.join('\n- ')).join('\n\n');
   const cuerpo = {
-    systemInstruction: { parts: [{ text: instruccionesTemas(negocio) }] },
+    systemInstruction: { parts: [{ text: instruccionesTemas(negocio, periodo) }] },
     contents: [{ role: 'user', parts: [{ text: texto }] }],
     generationConfig: {
       temperature: 0.2, maxOutputTokens: 1024, responseMimeType: 'application/json',
@@ -280,4 +295,4 @@ function crear({ db, evolution, datos, push = null, fetchFn = fetch, numerosBots
   };
 }
 
-module.exports = { crear, recolectar, temas, texto, lunesDe, semanaCerrada, semanaValida, rango, esHoraDeArmar, esRelleno, ddmm };
+module.exports = { crear, recolectar, temas, texto, lunesDe, semanaCerrada, semanaValida, rango, esHoraDeArmar, esRelleno, ddmm, desfase, diaLocal, sumarDias };

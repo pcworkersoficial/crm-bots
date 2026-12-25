@@ -204,6 +204,24 @@ const MIGRACIONES = [
      desde INTEGER NOT NULL,
      avisado TEXT NOT NULL DEFAULT (datetime('now'))
    );`,
+  // Marca blanca por empresa (nombre comercial, color #RRGGBB y logo como data URL PNG/JPG/WEBP) y plan
+  // (topes de bots, usuarios activos y análisis de IA por mes; NULL = sin tope).
+  // informes_mensuales: el informe de cada mes cerrado (mes = 'YYYY-MM', hora de Argentina), ya armado (JSON).
+  `ALTER TABLE empresas ADD COLUMN marca_nombre TEXT;
+   ALTER TABLE empresas ADD COLUMN marca_color TEXT;
+   ALTER TABLE empresas ADD COLUMN marca_logo TEXT;
+   ALTER TABLE empresas ADD COLUMN plan_nombre TEXT;
+   ALTER TABLE empresas ADD COLUMN plan_bots INTEGER;
+   ALTER TABLE empresas ADD COLUMN plan_usuarios INTEGER;
+   ALTER TABLE empresas ADD COLUMN plan_ia_mes INTEGER;
+   CREATE TABLE informes_mensuales (
+     empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+     mes TEXT NOT NULL,
+     datos TEXT NOT NULL,
+     por TEXT,
+     creado TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (empresa_id, mes)
+   );`,
 ];
 
 function migrar(db) {
