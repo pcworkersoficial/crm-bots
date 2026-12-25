@@ -20,6 +20,7 @@ const T = require('./telefonos');
 const C = require('./clientes');
 const CP = require('./copiloto');
 const E = require('./equipo');
+const S = require('./semanal');
 
 function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.cliente(), logger = true, pausas, datos, fetchFn = fetch, webpush } = {}) {
   pausas = pausas || P.crear({ db });
@@ -30,6 +31,8 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
   const avisos = AV.crear({ db, evolution, pausas, datos, push, log: (e, m) => app.log.warn(e, m) });
   app.decorate('avisos', avisos);
   const numerosBots = E.numerosDeBots(evolution, { log: (e, m) => app.log.warn(e, m) });
+  const semanal = S.crear({ db, evolution, datos, push, fetchFn, numerosBots, log: (e, m) => app.log.warn(e, m) });
+  app.decorate('semanal', semanal);
   const cookieSegura = process.env.COOKIE_SECURE !== 'false';
 
   app.register(require('@fastify/cookie'));
@@ -950,6 +953,41 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     catch (e) { req.log.warn(e, 'alertas n8n'); return { n8n: { error: e.message } }; }
   });
 
+  // ---------- Resumen semanal (lunes a domingo) de cada empresa ----------
+  // Se arma solo el lunes a la mañana (y avisa por push); si alguien lo abre antes, se arma en ese momento.
+  // Las semanas anteriores quedan guardadas. Rehacerlo (vuelve a consultar a Gemini) es solo del administrador general.
+  function empresasVisibles(usuario) {
+    return [...new Map(botsVisibles(usuario).map((b) => [b.empresa_id, { id: b.empresa_id, nombre: b.empresa }])).values()]
+      .sort((a, b) => a.nombre.localeCompare(b.nombre));
+  }
+  app.get('/api/semanal', async (req, rep) => {
+    const empresas = empresasVisibles(req.usuario);
+    const cerrada = S.semanaCerrada();
+    if (!empresas.length) return { empresas: [], empresaId: null, semana: cerrada, semanas: [], resumen: null };
+    const pedida = Number(req.query.empresa) || 0;
+    const empresa = pedida ? empresas.find((e) => e.id === pedida) : empresas[0];
+    if (!empresa) return falla(rep, 404, 'No existe esa empresa');
+    let semana = S.semanaValida(req.query.semana) ? req.query.semana : cerrada;
+    if (semana > cerrada) semana = cerrada; // la semana en curso todavía no terminó
+    let resumen = semanal.guardado(empresa.id, semana);
+    // Se arma en el momento solo la última semana cerrada (las viejas ya no tienen todos los mensajes en Evolution).
+    if (!resumen && semana === cerrada) {
+      try { resumen = await semanal.armar(empresa.id, semana, req.usuario.nombre); }
+      catch (e) { req.log.warn(e, 'semanal'); return falla(rep, 502, 'No pude armar el resumen de esta semana'); }
+    }
+    const semanas = [...new Set([cerrada, ...semanal.semanas(empresa.id)])].sort().reverse();
+    return { empresas, empresaId: empresa.id, semana, semanas, resumen, rehacer: req.usuario.rol === 'superadmin' };
+  });
+
+  app.post('/api/semanal/rehacer', { preHandler: soloSuper }, async (req, rep) => {
+    const empresaId = Number(req.body?.empresa) || 0;
+    const semana = String(req.body?.semana || '');
+    if (!db.prepare('SELECT 1 FROM empresas WHERE id = ?').get(empresaId)) return falla(rep, 400, 'Elegí una empresa');
+    if (!S.semanaValida(semana) || semana > S.semanaCerrada()) return falla(rep, 400, 'Elegí una semana que ya haya terminado');
+    try { return { resumen: await semanal.armar(empresaId, semana, req.usuario.nombre) }; }
+    catch (e) { req.log.warn(e, 'semanal'); return falla(rep, 502, 'No pude armar el resumen'); }
+  });
+
   app.get('/salud', async () => ({ ok: true, pausas: pausas.origen }));
   // ---------- Avisos push (app instalada) ----------
   app.get('/api/push/clave', async (req) => ({ clave: push.clavePublica, activos: push.cantidad(req.usuario.id) }));
@@ -965,13 +1003,13 @@ function construir({ db = abrir(), evolution = evo.cliente(), n8n = n8nApi.clien
     return { ok: true, enviados: n };
   });
 
-  app.addHook('onClose', async () => { avisos.parar(); await pausas.cerrar(); if (datos) await datos.cerrar(); });
+  app.addHook('onClose', async () => { avisos.parar(); semanal.parar(); await pausas.cerrar(); if (datos) await datos.cerrar(); });
   return app;
 }
 
 if (require.main === module) {
   const app = construir();
-  app.listen({ host: '0.0.0.0', port: Number(process.env.PORT) || 3000 }).then(() => app.avisos.iniciar()).catch((e) => {
+  app.listen({ host: '0.0.0.0', port: Number(process.env.PORT) || 3000 }).then(() => { app.avisos.iniciar(); app.semanal.iniciar(); }).catch((e) => {
     app.log.error(e);
     process.exit(1);
   });

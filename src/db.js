@@ -170,6 +170,16 @@ const MIGRACIONES = [
      cuando TEXT NOT NULL DEFAULT (datetime('now'))
    );
    CREATE INDEX contacto_etapas_contacto ON contacto_etapas (contacto_id);`,
+  // Resumen semanal de cada empresa (lunes a domingo): números, temas y gestiones, ya armado (JSON).
+  // semana = fecha del lunes (YYYY-MM-DD, hora de Argentina). No guarda los mensajes, solo el resumen.
+  `CREATE TABLE resumenes_semanales (
+     empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+     semana TEXT NOT NULL,
+     datos TEXT NOT NULL,
+     por TEXT,
+     creado TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (empresa_id, semana)
+   );`,
 ];
 
 function migrar(db) {

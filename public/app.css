@@ -329,3 +329,14 @@ tr.auto td{color:var(--suave)}
   .emb-fila{flex-direction:column;align-items:stretch}
   .emb-fila-acc{justify-content:flex-start}
 }
+
+/* Semana: resumen de lunes a domingo */
+.sem-frase{font-size:17px;margin:4px 0 0}
+.sem-caja{background:var(--panel);border:1px solid var(--borde);border-radius:14px;padding:12px 14px;margin:0 0 12px}
+.sem-caja h3{margin:0 0 8px;font-size:15px}
+.sem-temas,.sem-lista{list-style:none;margin:0 0 8px;padding:0}
+.sem-temas li,.sem-lista li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid var(--borde)}
+.sem-lista li{display:block}
+.sem-temas li:last-child,.sem-lista li:last-child{border-bottom:0}
+.sem-temas b{white-space:nowrap;color:var(--suave);font-weight:500}
+.sem-destacado{margin:8px 0 0}
