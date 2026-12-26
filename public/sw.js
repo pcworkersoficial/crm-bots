@@ -2,7 +2,7 @@
 // Nunca guarda nada de /api ni páginas con datos: solo los archivos fijos del panel, y siempre
 // intenta la red primero para que cada cambio del panel llegue al toque.
 'use strict';
-var VERSION = 'crm-pwa-3';
+var VERSION = 'crm-pwa-4';
 var BASICOS = ['/offline.html', '/app.css', '/iconos/icono-192.png'];
 var FIJOS = /^\/(app\.css|app\.js|offline\.html|manifest\.webmanifest|iconos\/[\w.-]+\.png)$/;
 

@@ -9,6 +9,32 @@
   var timer = null;
   var pedidoInstalar = null; // evento de Chrome/Edge para instalar el panel como app
 
+  // Tema: claro (el diseño de siempre) u oscuro, a elección de cada aparato.
+  var marcaActual = null;
+  var tema = (function () { try { return localStorage.getItem('crm-tema') === 'oscuro' ? 'oscuro' : 'claro'; } catch (e) { return 'claro'; } })();
+  function aplicarTema() {
+    document.documentElement.setAttribute('data-tema', tema);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', tema === 'oscuro' ? '#0B1D3D' : '#FFFFFF');
+  }
+  aplicarTema();
+  function textoTema() { return tema === 'oscuro' ? 'Modo claro' : 'Modo oscuro'; }
+  function alternarTema() {
+    tema = tema === 'oscuro' ? 'claro' : 'oscuro';
+    try { localStorage.setItem('crm-tema', tema); } catch (e) { /* sin almacenamiento: dura hasta recargar */ }
+    aplicarTema();
+    aplicarMarca(marcaActual);
+    Array.prototype.forEach.call(document.querySelectorAll('.btn.tema'), function (b) { b.textContent = textoTema(); });
+  }
+  function crearBotonTema(antes) {
+    var b = document.createElement('button');
+    b.className = 'btn sec tema';
+    b.textContent = textoTema();
+    b.title = 'Cambia entre el diseño claro y el oscuro en este aparato';
+    b.addEventListener('click', function () { if (antes) antes(); alternarTema(); });
+    return b;
+  }
+
   // Botón "Instalar app": solo aparece cuando el navegador lo permite y todavía no está instalada.
   var botonInstalar = null;
   function crearBotonInstalar() {
@@ -195,20 +221,26 @@
     var c = [1, 3, 5].map(function (i) { var v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
     return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
   }
-  // Sobre el fondo oscuro del panel, un color de marca muy oscuro no se lee: se aclara mezclándolo con blanco.
-  function colorLegible(hex) {
+  // El color de marca tiene que leerse sobre el fondo: en el tema oscuro un color muy oscuro se aclara
+  // mezclándolo con blanco; en el claro, un color muy claro se oscurece mezclándolo con negro.
+  function colorLegible(hex, fondo) {
     var rgb = [1, 3, 5].map(function (i) { return parseInt(hex.slice(i, i + 2), 16); });
-    var out = hex, paso = 0;
-    while (luminancia(out) < 0.25 && paso < 10) {
+    var out = hex, paso = 0, oscuro = fondo === 'oscuro';
+    while ((oscuro ? luminancia(out) < 0.25 : luminancia(out) > 0.3) && paso < 10) {
       paso++;
-      out = '#' + rgb.map(function (v) { var x = Math.round(v + (255 - v) * paso * 0.1); return ('0' + x.toString(16)).slice(-2); }).join('');
+      out = '#' + rgb.map(function (v) { var x = Math.round(oscuro ? v + (255 - v) * paso * 0.1 : v * (1 - paso * 0.1)); return ('0' + x.toString(16)).slice(-2); }).join('');
     }
     return out;
   }
   function aplicarMarca(m) {
     var raiz = document.documentElement;
-    if (m && m.color && /^#[0-9a-fA-F]{6}$/.test(m.color)) raiz.style.setProperty('--acento', colorLegible(m.color));
-    else raiz.style.removeProperty('--acento');
+    marcaActual = m || null;
+    if (m && m.color && /^#[0-9a-fA-F]{6}$/.test(m.color)) {
+      var c = colorLegible(m.color, tema);
+      raiz.style.setProperty('--acento', c);
+      // Texto de los botones: blanco sobre colores oscuros, azul marino sobre los claros.
+      raiz.style.setProperty('--sobre-acento', luminancia(c) > 0.35 ? '#071630' : '#FFFFFF');
+    } else { raiz.style.removeProperty('--acento'); raiz.style.removeProperty('--sobre-acento'); }
     document.title = (m && m.nombre ? m.nombre : 'CRM · PC Workers') + (m && m.nombre ? ' · Panel' : '');
   }
   function marcaCabecera() {
@@ -323,6 +355,7 @@
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         crearBotonInstalar(),
         crearBotonAvisos(),
+        crearBotonTema(),
         h('button', { class: 'btn sec', text: 'Contraseña', on: { click: function () { ir('clave'); } } }),
         h('button', { class: 'btn sec', text: 'Salir', on: { click: salir } }),
       ]),
@@ -340,6 +373,7 @@
       var cuenta = [];
       if (botonInstalar && !botonInstalar.hidden) cuenta.push(h('button', { class: 'btn sec', text: 'Instalar app', on: { click: function () { cerrar(); botonInstalar.click(); } } }));
       if (botonAvisos && !botonAvisos.hidden) cuenta.push(h('button', { class: 'btn sec', text: botonAvisos.textContent, on: { click: function () { cerrar(); botonAvisos.click(); } } }));
+      cuenta.push(crearBotonTema());
       cuenta.push(h('button', { class: 'btn sec', text: 'Contraseña', on: { click: function () { cerrar(); ir('clave'); } } }));
       cuenta.push(h('button', { class: 'btn sec', text: 'Salir', on: { click: function () { cerrar(); salir(); } } }));
       hoja.appendChild(h('div', { class: 'hoja', role: 'dialog', 'aria-label': 'Todas las secciones' }, [
@@ -1989,15 +2023,26 @@
     (hijos || []).forEach(function (c) { e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
     return e;
   }
+  // Relleno rayado para las barras secundarias: un patrón por gráfico (los colores salen del CSS).
+  var nRayas = 0;
+  function rayas(g) {
+    var id = 'rayas-' + (++nRayas);
+    g.appendChild(s('defs', {}, [s('pattern', { id: id, patternUnits: 'userSpaceOnUse', width: 7, height: 7, patternTransform: 'rotate(45)' }, [
+      s('rect', { width: 7, height: 7, class: 'raya-fondo' }), s('rect', { width: 2.6, height: 7, class: 'raya' }),
+    ])]));
+    return 'url(#' + id + ')';
+  }
   function graficoDias(dias) {
     var W = 560, H = 170, pad = 24, n = dias.length, ancho = (W - pad * 2) / n;
     var max = Math.max(1, Math.max.apply(null, dias.map(function (d) { return Math.max(d.entrantes, d.salientes); })));
     var g = s('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'graf', role: 'img', 'aria-label': 'Mensajes por día' });
+    var rayado = rayas(g);
     dias.forEach(function (d, i) {
       var x = pad + i * ancho, bw = Math.max(4, ancho / 2 - 6);
       [[d.entrantes, 'ent', 0], [d.salientes, 'sal', bw + 3]].forEach(function (v) {
         var alto = Math.round((v[0] / max) * (H - 50));
-        var r = s('rect', { x: x + 4 + v[2], y: H - 26 - alto, width: bw, height: Math.max(alto, 1), rx: 3, class: v[1] });
+        var r = s('rect', { x: x + 4 + v[2], y: H - 26 - alto, width: bw, height: Math.max(alto, 1), rx: Math.min(6, bw / 2), class: v[1] === 'sal' ? 'sal rayada' : v[1] });
+        if (v[1] === 'sal') r.setAttribute('fill', rayado);
         r.appendChild(s('title', {}, [(v[1] === 'ent' ? 'Recibidos: ' : 'Enviados: ') + v[0]]));
         g.appendChild(r);
       });
@@ -2011,9 +2056,12 @@
     var W = 560, H = 90, pad = 10, ancho = (W - pad * 2) / 24;
     var max = Math.max(1, Math.max.apply(null, horas));
     var g = s('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'graf', role: 'img', 'aria-label': 'Mensajes recibidos por hora' });
+    var rayado = rayas(g), pico = horas.indexOf(max);
     horas.forEach(function (n, i) {
       var alto = Math.round((n / max) * (H - 30));
-      var r = s('rect', { x: pad + i * ancho + 2, y: H - 18 - alto, width: ancho - 4, height: Math.max(alto, 1), rx: 2, class: 'ent' });
+      // La hora pico va en el color fuerte; las demás, rayadas.
+      var r = s('rect', { x: pad + i * ancho + 2, y: H - 18 - alto, width: ancho - 4, height: Math.max(alto, 1), rx: 4, class: i === pico && n ? 'ent pico' : 'ent rayada' });
+      if (!(i === pico && n)) r.setAttribute('fill', rayado);
       r.appendChild(s('title', {}, [i + ' h: ' + n + ' mensajes']));
       g.appendChild(r);
       if (i % 3 === 0) g.appendChild(s('text', { x: pad + i * ancho + ancho / 2, y: H - 4, 'text-anchor': 'middle', class: 'eje' }, [String(i)]));
@@ -2110,7 +2158,7 @@
             else tot.caidos++;
             if (b.atencion && !b.atencion.error) { tot.hayAt = true; tot.resp += b.atencion.respuestasBot || 0; tot.gest += b.atencion.pendientes; }
           });
-          cuerpo.appendChild(h('div', { class: 'kpis' }, [
+          cuerpo.appendChild(h('div', { class: 'kpis destacar' }, [
             kpi('Bots', String(lista.length), tot.caidos ? tot.caidos + ' con problemas' : 'todos conectados', tot.caidos ? 'mal' : 'bien'),
             kpi('Charlas hoy', String(tot.hoy)), kpi('Charlas en ' + periodoResumen + ' días', String(tot.sem)),
             tot.hayAt ? kpi('Respuestas de los bots', String(tot.resp)) : null,
@@ -2174,7 +2222,7 @@
       if (at.error) return h('p', { class: 'nota alerta', text: at.error });
       var cajas = h('div', {});
       cajas.appendChild(h('p', { class: 'frase', text: frase(b, at) }));
-      cajas.appendChild(h('div', { class: 'kpis' }, [
+      cajas.appendChild(h('div', { class: 'kpis destacar' }, [
         at.respuestasBot != null ? kpi('Respuestas del bot', String(at.respuestasBot), 'en ' + at.charlasBot + ' charlas') : null,
         at.resolvioSolo != null ? kpi('Resueltas por el bot', at.resolvioSolo + '%', 'de las charlas', at.resolvioSolo >= 70 ? 'bien' : '') : null,
         kpi('Gestiones', String(at.gestionesPeriodo), at.resueltasPeriodo + ' resueltas'),
