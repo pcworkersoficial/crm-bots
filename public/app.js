@@ -161,6 +161,34 @@
   }
   function limpiar() { if (timer) { clearInterval(timer); timer = null; } app.textContent = ''; }
 
+  // Celu: las tablas se muestran apiladas (una tarjeta por fila). Cada celda lleva el título de su columna
+  // en data-label, que el CSS muestra a la izquierda. Se hace solo, para cualquier tabla que aparezca.
+  function etiquetarTablas() {
+    Array.prototype.forEach.call(app.querySelectorAll('table'), function (t) {
+      var filas = t.querySelectorAll('tr'), cab = null;
+      for (var i = 0; i < filas.length; i++) { if (filas[i].querySelector('th')) { cab = filas[i]; break; } }
+      if (!cab) return;
+      t.classList.add('apilada'); cab.classList.add('fila-titulos');
+      var titulos = Array.prototype.map.call(cab.children, function (c) { return c.textContent.trim(); });
+      Array.prototype.forEach.call(filas, function (f) {
+        if (f === cab) return;
+        Array.prototype.forEach.call(f.children, function (c, k) {
+          if (c.tagName !== 'TD' || c.hasAttribute('colspan')) return;
+          if (titulos[k]) { if (c.getAttribute('data-label') !== titulos[k]) c.setAttribute('data-label', titulos[k]); }
+          else c.classList.add('sin-titulo');
+        });
+      });
+    });
+  }
+  var etiquetando = false;
+  if (window.MutationObserver) {
+    new MutationObserver(function () {
+      if (etiquetando) return;
+      etiquetando = true;
+      (window.requestAnimationFrame || setTimeout)(function () { etiquetarTablas(); etiquetando = false; });
+    }).observe(app, { childList: true, subtree: true });
+  }
+
   // ---------- Marca blanca ----------
   // La gente de una empresa con marca cargada ve su nombre, su color y su logo en el panel.
   function luminancia(hex) {
@@ -197,6 +225,8 @@
     app.appendChild(barra());
     var main = h('main');
     app.appendChild(main);
+    app.appendChild(barraAbajo());
+    document.body.classList.remove('hoja-abierta');
     if (vista === 'admin') admin(main); else if (vista === 'gestiones') gestiones(main); else if (vista === 'clave') { main.appendChild(formClave(false)); } else if (vista === 'bandeja') bandeja(main); else if (vista === 'web') chatWeb(main); else if (vista === 'clientes') clientes(main); else if (vista === 'embudo') embudo(main); else if (vista === 'semana') semana(main); else if (vista === 'agenda') agenda(main); else if (vista === 'informe') informeMensual(main); else if (vista === 'gasto' && yo.rol === 'superadmin') gastoIa(main); else resumen(main);
   }
 
@@ -240,23 +270,93 @@
 
   function salir() { api('POST', '/api/logout').finally(function () { yo = null; pintar(); }); }
 
-  function barra() {
-    function tab(id, txt, numero) {
-      return h('button', { class: vista === id ? 'on' : '', 'data-tab': id, on: { click: function () { vista = id; pintar(); } } },
-        [txt, numero ? h('span', { class: 'contador', title: numero + (numero > 1 ? ' seguimientos vencidos' : ' seguimiento vencido'), text: String(numero) }) : null]);
-    }
+  // Íconos chicos (trazo) para la barra de abajo del celu.
+  var ICONOS = {
+    resumen: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
+    semana: 'M3 6h18v15H3zM3 10h18M8 3v5M16 3v5',
+    informe: 'M6 2h9l5 5v15H6zM14 2v6h6M9 13h8M9 17h8',
+    bandeja: 'M4 4h16v12H8l-4 4z',
+    clientes: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3-6 7-6s7 2 7 6M17 11a3 3 0 1 0 0-6M22 21c0-3-2-5-5-5.5',
+    embudo: 'M3 4h18l-7 8v6l-4 2v-8z',
+    agenda: 'M3 5h18v16H3zM3 10h18M8 2v5M16 2v5M8 15l2 2 4-4',
+    web: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
+    gestiones: 'M9 4h6v3H9zM6 5h-1v16h14V5h-1M9 12h6M9 16h6',
+    gasto: 'M12 2v20M17 6H9.5a3 3 0 0 0 0 6h5a3 3 0 0 1 0 6H6',
+    admin: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12l2-1-1-3-2 .5-1.5-1.5.5-2-3-1-1 2h-2l-1-2-3 1 .5 2L6 7.5 4 7 3 10l2 1v2l-2 1 1 3 2-.5L7.5 18 7 20l3 1 1-2h2l1 2 3-1-.5-2 1.5-1.5 2 .5 1-3-2-1z',
+    mas: 'M4 6h16M4 12h16M4 18h16',
+  };
+  function icono(id) {
+    return s('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true', class: 'ico' }, [s('path', { d: ICONOS[id] || ICONOS.mas })]);
+  }
+  // Pestañas que ve este usuario, en orden. "abajo" = cuáles van en la barra de abajo del celu (las de uso diario).
+  function pestañas() {
     var esAdmin = yo.rol === 'superadmin' || yo.rol === 'admin';
+    return [
+      { id: 'resumen', txt: 'Resumen' }, { id: 'semana', txt: 'Semana' }, { id: 'informe', txt: 'Informe' }, { id: 'bandeja', txt: 'Charlas' },
+      yo.clientes ? { id: 'clientes', txt: 'Clientes' } : null, yo.clientes ? { id: 'embudo', txt: 'Embudo' } : null,
+      yo.clientes ? { id: 'agenda', txt: 'Agenda', numero: yo.agendaVencidos } : null,
+      { id: 'web', txt: 'Chat web' }, { id: 'gestiones', txt: 'Gestiones' },
+      yo.rol === 'superadmin' ? { id: 'gasto', txt: 'Gasto IA' } : null, esAdmin ? { id: 'admin', txt: 'Administrar' } : null,
+    ].filter(Boolean);
+  }
+  function pestañasAbajo(lista) {
+    var ids = lista.map(function (p) { return p.id; });
+    var orden = yo.clientes ? ['resumen', 'bandeja', 'clientes', 'agenda'] : ['resumen', 'bandeja', 'web', 'gestiones'];
+    return orden.filter(function (id) { return ids.indexOf(id) > -1; });
+  }
+  function contador(numero) {
+    return numero ? h('span', { class: 'contador', title: numero + (numero > 1 ? ' seguimientos vencidos' : ' seguimiento vencido'), text: String(numero) }) : null;
+  }
+  function ir(id) { vista = id; pintar(); window.scrollTo(0, 0); }
+
+  function barra() {
+    var lista = pestañas();
+    function tab(p) {
+      return h('button', { class: vista === p.id ? 'on' : '', 'data-tab': p.id, on: { click: function () { ir(p.id); } } }, [p.txt, contador(p.numero)]);
+    }
+    var actual = lista.filter(function (p) { return p.id === vista; })[0];
     return h('header', { class: 'top' }, [
       marcaCabecera(),
-      h('nav', {}, [tab('resumen', 'Resumen'), tab('semana', 'Semana'), tab('informe', 'Informe'), tab('bandeja', 'Charlas'), yo.clientes ? tab('clientes', 'Clientes') : null, yo.clientes ? tab('embudo', 'Embudo') : null, yo.clientes ? tab('agenda', 'Agenda', yo.agendaVencidos) : null, tab('web', 'Chat web'), tab('gestiones', 'Gestiones'), yo.rol === 'superadmin' ? tab('gasto', 'Gasto IA') : null, esAdmin ? tab('admin', 'Administrar') : null]),
+      h('span', { class: 'seccion', text: vista === 'clave' ? 'Contraseña' : actual ? actual.txt : '' }),
+      h('nav', { class: 'pestanas' }, lista.map(tab)),
       h('div', { class: 'yo' }, [
         h('span', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }),
         crearBotonInstalar(),
         crearBotonAvisos(),
-        h('button', { class: 'btn sec', text: 'Contraseña', on: { click: function () { vista = 'clave'; pintar(); } } }),
+        h('button', { class: 'btn sec', text: 'Contraseña', on: { click: function () { ir('clave'); } } }),
         h('button', { class: 'btn sec', text: 'Salir', on: { click: salir } }),
       ]),
     ]);
+  }
+
+  // Celu: barra fija abajo con las pestañas de todos los días + "Más", que abre una hoja con todo lo demás.
+  function barraAbajo() {
+    var lista = pestañas(), abajo = pestañasAbajo(lista);
+    var hoja = h('div', { class: 'hoja-fondo', hidden: true, on: { click: function (e) { if (e.target === hoja) cerrar(); } } });
+    function cerrar() { hoja.hidden = true; document.body.classList.remove('hoja-abierta'); }
+    function abrir() { armarHoja(); hoja.hidden = false; document.body.classList.add('hoja-abierta'); }
+    function armarHoja() {
+      hoja.textContent = '';
+      var cuenta = [];
+      if (botonInstalar && !botonInstalar.hidden) cuenta.push(h('button', { class: 'btn sec', text: 'Instalar app', on: { click: function () { cerrar(); botonInstalar.click(); } } }));
+      if (botonAvisos && !botonAvisos.hidden) cuenta.push(h('button', { class: 'btn sec', text: botonAvisos.textContent, on: { click: function () { cerrar(); botonAvisos.click(); } } }));
+      cuenta.push(h('button', { class: 'btn sec', text: 'Contraseña', on: { click: function () { cerrar(); ir('clave'); } } }));
+      cuenta.push(h('button', { class: 'btn sec', text: 'Salir', on: { click: function () { cerrar(); salir(); } } }));
+      hoja.appendChild(h('div', { class: 'hoja', role: 'dialog', 'aria-label': 'Todas las secciones' }, [
+        h('div', { class: 'hoja-cab' }, [h('b', { text: 'Secciones' }), h('button', { class: 'btn sec chico', text: 'Cerrar', on: { click: cerrar } })]),
+        h('div', { class: 'hoja-grilla' }, lista.map(function (p) {
+          return h('button', { class: 'hoja-item' + (vista === p.id ? ' on' : ''), 'data-tab-celu': p.id, on: { click: function () { cerrar(); ir(p.id); } } },
+            [icono(p.id), h('span', { text: p.txt }), contador(p.numero)]);
+        })),
+        h('div', { class: 'hoja-cuenta' }, [h('small', { text: yo.nombre + (yo.empresa ? ' · ' + yo.empresa : '') }), h('div', { class: 'fila-botones' }, cuenta)]),
+      ]));
+    }
+    var enHoja = abajo.indexOf(vista) === -1;
+    var nav = h('nav', { class: 'abajo', 'aria-label': 'Secciones' }, abajo.map(function (id) {
+      var p = lista.filter(function (x) { return x.id === id; })[0];
+      return h('button', { class: vista === id ? 'on' : '', 'data-tab-celu': id, on: { click: function () { ir(id); } } }, [icono(id), h('span', { text: p.txt }), contador(p.numero)]);
+    }).concat([h('button', { class: 'mas' + (enHoja ? ' on' : ''), 'aria-haspopup': 'dialog', on: { click: abrir } }, [icono('mas'), h('span', { text: 'Más' })])]));
+    return h('div', {}, [nav, hoja]);
   }
 
   // ---------- Bandeja ----------
@@ -692,12 +792,13 @@
   function refrescarContador() {
     api('GET', '/api/yo').then(function (u) {
       yo.agendaVencidos = u.agendaVencidos;
-      var b = document.querySelector('header.top nav button[data-tab="agenda"]');
-      if (!b) return;
-      var c = b.querySelector('.contador');
-      if (!u.agendaVencidos) { if (c) c.parentNode.removeChild(c); return; }
-      if (!c) { c = h('span', { class: 'contador' }); b.appendChild(c); }
-      c.textContent = String(u.agendaVencidos);
+      // El número va en la pestaña de arriba y, en el celu, en la barra de abajo.
+      Array.prototype.forEach.call(document.querySelectorAll('header.top nav button[data-tab="agenda"], nav.abajo button[data-tab-celu="agenda"]'), function (b) {
+        var c = b.querySelector('.contador');
+        if (!u.agendaVencidos) { if (c) c.parentNode.removeChild(c); return; }
+        if (!c) { c = h('span', { class: 'contador' }); b.appendChild(c); }
+        c.textContent = String(u.agendaVencidos);
+      });
     }).catch(function () {});
   }
 
